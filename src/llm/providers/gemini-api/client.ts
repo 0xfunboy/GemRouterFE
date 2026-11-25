@@ -942,6 +942,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
     options?: {
       excludeKeyIds?: string[];
       signal?: AbortSignal;
+      deferBackpressure?: boolean;
     },
   ): Promise<GeminiApiKeyReservation> {
     while (true) {
@@ -951,7 +952,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
           excludeKeyIds: options?.excludeKeyIds,
         });
       } catch (error) {
-        if (!(error instanceof GeminiApiProviderError) || error.code !== 'gemini_api_quota_unavailable') throw error;
+        if (options?.deferBackpressure || !(error instanceof GeminiApiProviderError) || error.code !== 'gemini_api_quota_unavailable') throw error;
         const backpressure: GeminiApiLocalBackpressure | null = keyPool.nextLocalBackpressure(model, estimatedTokens, {
           excludeKeyIds: options?.excludeKeyIds,
         });
@@ -1013,6 +1014,24 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       strictModelIds: config.strictModelIds,
       pureImageRequest: isPureImageRequest(opts),
     });
+    const trackFallbacks = requestedModel === 'gemini-3.8-flash' && modelAttempts[0] === requestedModel &&
+      modelAttempts.length > 1 && /^eliza-polar:gemrouter:polar-track:[0-9a-f]{64}$/.test(opts?.sessionKey ?? '');
+    if (trackFallbacks) {
+      // Keep the requested model first. Spend the remaining calls on permitted models
+      // that have served traffic recently and still have an eligible quota group.
+      const recent = new Set<string>();
+      const cutoff = started - config.rpdWindowMs;
+      for (const group of ledger.snapshot().quotaGroups) {
+        for (const entry of group.models) {
+          if (!entry.lastSuccessAt || Date.parse(entry.lastSuccessAt) < cutoff || !modelAttempts.includes(entry.model)) continue;
+          const hasKey = config.keys.some((key) => key.enabled && key.quotaGroup === group.id &&
+            keyAllowsModel(key, entry.model) && accountCatalog.allows(key.id, entry.model));
+          if (hasKey && ledger.getAvailability(group.id, entry.model, estimatedTokens).available) recent.add(entry.model);
+        }
+      }
+      const ranked = modelAttempts.slice(1).sort((left, right) => Number(recent.has(right)) - Number(recent.has(left)));
+      modelAttempts.splice(1, ranked.length, ...ranked);
+    }
     if (modelAttempts.length === 0) {
       throw new GeminiApiProviderError(
         'gemini_api_no_key_for_model',
@@ -1021,6 +1040,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       );
     }
     let lastProviderError: GeminiApiProviderError | null = null;
+    let lastDispatchedError: GeminiApiProviderError | null = null;
     const fallbackAttempts: NonNullable<LLMResponse['fallbackAttempts']> = [];
 
     for (let modelIndex = 0; modelIndex < modelAttempts.length; modelIndex++) {
@@ -1036,7 +1056,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       // entered the downgrade ladder, breadth is more valuable than retrying several
       // projects on every candidate: one failed account is enough to move to the next
       // closest model while preserving the six-call request budget for high-RPD Lite.
-      const modelFanoutLimit = modelIndex === 0
+      const modelFanoutLimit = modelIndex === 0 && !trackFallbacks
         ? GEMINI_MAX_KEY_FANOUT_PER_MODEL
         : 1;
 
@@ -1078,13 +1098,16 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
             availableAfter: null,
             availableAfterSource: null,
           });
-          throw withFallbackHistory(error, fallbackAttempts, model);
+          // Keep the actual upstream cause when the attempt cap only cuts off another
+          // fallback. This makes an upstream rate limit distinguishable from overload.
+          throw withFallbackHistory(trackFallbacks && lastDispatchedError ? lastDispatchedError : error, fallbackAttempts, model);
         }
         let reservation: GeminiApiKeyReservation;
         try {
           reservation = await reserveWithLocalBackpressure(model, estimatedTokens, budget, {
             excludeKeyIds: [...excludedKeyIds],
             signal: requestOptions.signal,
+            deferBackpressure: trackFallbacks && remainingModels.length > 0,
           });
         } catch (error) {
           if (error instanceof LocalWaitCancelled) {
@@ -1296,7 +1319,8 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
             });
             throw error;
           }
-          const providerError = normalizeError(error, endpoint, model, reservation);
+          const providerError = normalizeError(error, endpoint, model, reservation, trackFallbacks);
+          lastDispatchedError = providerError;
           lastProviderError = providerError;
           const availability = ledger.getAvailability(reservation.key.quotaGroup, model, estimatedTokens);
           fallbackAttempts.push({
@@ -1402,9 +1426,11 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
     endpoint: string,
     model: string,
     reservation: GeminiApiKeyReservation,
+    recognizeTimeoutName = false,
   ): GeminiApiProviderError {
     if (error instanceof GeminiApiProviderError) return error;
-    const isTimeout = error instanceof Error && /aborted|timeout/i.test(error.message);
+    const isTimeout = error instanceof Error && (/aborted|timeout/i.test(error.message) ||
+      (recognizeTimeoutName && error.name === 'TimeoutError'));
     const code = isTimeout ? 'gemini_api_timeout' : 'gemini_api_upstream_error';
     const message = isTimeout
       ? 'Gemini API request timed out before the upstream response completed.'

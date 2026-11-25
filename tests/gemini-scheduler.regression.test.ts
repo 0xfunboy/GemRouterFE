@@ -106,6 +106,112 @@ function okResponse(model: string, promptTokens = 100): Response {
 }
 
 describe('Gemini request scheduler', () => {
+  const trackPrimary = 'gemini-3.8-flash';
+  const trackSession = 'eliza-polar:gemrouter:polar-track:' + 'b'.repeat(64);
+  const trackModels = [trackPrimary, 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash',
+    'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'];
+  const trackLimits = Object.fromEntries(trackModels.map((model) => [model, { rpm: 20, tpm: 25_000, rpd: 100 }]));
+  const trackPrompt = [{ role: 'user' as const, content: 'signal' }];
+  const limitResponse = (message: string) => Response.json({
+    error: { code: 429, status: 'RESOURCE_EXHAUSTED', message },
+  }, { status: 429 });
+
+  it('reaches an allowed recently serving fallback on POLTrack without spending three tries on the primary', async (t) => {
+    const client = createGeminiApiClient(makeConfig({ limits: trackLimits }));
+    const winner = 'gemini-3-flash-preview';
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      const model = modelFromUrl(url);
+      calls.push(model);
+      return model === winner ? okResponse(model) : limitResponse('requests per minute exceeded');
+    });
+    await client.chat(trackPrompt, { model: winner, allowedModelIds: [winner] });
+    calls.length = 0;
+    const result = await client.chat(trackPrompt, { model: trackPrimary, sessionKey: trackSession, allowedModelIds: trackModels });
+    assert.deepEqual(calls, [trackPrimary, winner]);
+    assert.equal(result.backendModel, winner);
+    assert.equal(result.fallbackAttempts?.[0].statusCode, 429);
+  });
+
+  it('keeps the previous primary-key rotation for other sessions and a single authorized model', async (t) => {
+    const sessions = [
+      { sessionKey: trackSession.replace(':gemrouter:', ':openai:'), allowedModelIds: trackModels },
+      { sessionKey: trackSession.replace('eliza-polar:', 'another-app:'), allowedModelIds: trackModels },
+      { sessionKey: trackSession.replace('polar-track:', 'polar-trading:'), allowedModelIds: trackModels },
+      { sessionKey: trackSession, allowedModelIds: [trackPrimary] },
+    ];
+    let count = 0;
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      assert.equal(modelFromUrl(url), trackPrimary);
+      return ++count === 3 ? okResponse(trackPrimary) : limitResponse('requests per minute exceeded');
+    });
+    for (const options of sessions) {
+      count = 0;
+      const client = createGeminiApiClient(makeConfig({ limits: trackLimits }));
+      const result = await client.chat(trackPrompt, { model: trackPrimary, ...options });
+      assert.equal(result.backendModel, trackPrimary);
+      assert.equal(count, 3);
+    }
+  });
+
+  it('does not promote or contact a recently serving model when its actual daily quota is unavailable', async (t) => {
+    const winner = 'gemini-3-flash-preview';
+    const fallback = 'gemini-3.7-flash';
+    const config = makeConfig({ keyCount: 1, limits: { ...trackLimits, [winner]: { rpm: 5, tpm: 25_000, rpd: 1 } } });
+    const client = createGeminiApiClient(config);
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      const model = modelFromUrl(url);
+      calls.push(model);
+      return model === trackPrimary ? limitResponse('requests per minute exceeded') : okResponse(model);
+    });
+    await client.chat(trackPrompt, { model: winner, allowedModelIds: [winner] });
+    calls.length = 0;
+    const result = await client.chat(trackPrompt, { model: trackPrimary, sessionKey: trackSession, allowedModelIds: [trackPrimary, winner, fallback] });
+    assert.deepEqual(calls, [trackPrimary, fallback]);
+    assert.equal(result.backendModel, fallback);
+  });
+
+  it('preserves the upstream 429 and each cooldown source at the six-call POLTrack cap', async (t) => {
+    const client = createGeminiApiClient(makeConfig({ keyCount: 1, limits: trackLimits }));
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      const model = modelFromUrl(url);
+      calls.push(model);
+      return limitResponse(model === trackPrimary ? 'requests per minute exceeded' : 'requests per day exceeded');
+    });
+    await assert.rejects(client.chat(trackPrompt, { model: trackPrimary, sessionKey: trackSession, allowedModelIds: trackModels }), (error: unknown) => {
+      assert.ok(error instanceof GeminiApiProviderError);
+      assert.equal(error.code, 'gemini_api_rate_limited');
+      assert.equal(error.options.statusCode, 429);
+      const attempts = error.options.fallbackAttempts!;
+      assert.equal(attempts.at(-1)?.reason, 'local_request_attempt_budget_exhausted');
+      assert.notEqual(attempts[0].availableAfterSource, attempts[1].availableAfterSource);
+      return true;
+    });
+    assert.equal(calls.length, GEMINI_MAX_UPSTREAM_ATTEMPTS_PER_REQUEST);
+    assert.equal(new Set(calls).size, calls.length);
+  });
+
+  it('continues to a working POLTrack fallback after timeout and overload and records both causes', async (t) => {
+    const client = createGeminiApiClient(makeConfig({ keyCount: 1, limits: trackLimits }));
+    const fallback = 'gemini-3.6-flash';
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      const model = modelFromUrl(url);
+      calls.push(model);
+      if (model === trackPrimary) throw new DOMException('deadline', 'TimeoutError');
+      if (model === 'gemini-3.7-flash') return Response.json({
+        error: { status: 'UNAVAILABLE', message: 'high demand' },
+      }, { status: 503 });
+      return okResponse(model);
+    });
+    const result = await client.chat(trackPrompt, { model: trackPrimary, sessionKey: trackSession, allowedModelIds: trackModels });
+    assert.equal(result.backendModel, fallback);
+    assert.deepEqual(calls, [trackPrimary, 'gemini-3.7-flash', fallback]);
+    assert.deepEqual(result.fallbackAttempts?.map((a) => a.reason), ['gemini_api_timeout', 'gemini_api_high_demand']);
+  });
+
   it('defaults Hydrogen to low thinking and uses provider sampling', () => {
     const body = buildGeminiGenerationBody([{ role: 'user', content: 'hello' }], {
       model: 'models/gemini-4-hydrogen', temperature: 0.2, maxTokens: 128,
