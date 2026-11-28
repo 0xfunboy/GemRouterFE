@@ -10,10 +10,10 @@ import { CodexMetrics } from './metrics.js';
 import type { CodexConfig } from './config.js';
 import type { CodexUsageSnapshot, QuotaWindow } from './usage.js';
 
-const ids = ['account-1', 'account-2'] as const;
+const ids = ['account-1', 'account-2', 'account-3'] as const;
 type AccountId = typeof ids[number];
 const registrySchema = z.object({ version: z.literal(1), selected: z.enum(ids),
-  accounts: z.array(z.enum(ids)).min(1).max(2),
+  accounts: z.array(z.enum(ids)).min(1).max(3),
 }).strict().refine((r) => r.accounts[0] === 'account-1' && new Set(r.accounts).size === r.accounts.length && r.accounts.includes(r.selected));
 type Registry = z.infer<typeof registrySchema>;
 type UsageRead = { status: 'idle' | 'pending' | 'completed' | 'failed'; result: CodexUsageSnapshot | null; error: string | null };
@@ -22,8 +22,9 @@ type Entry = { id: AccountId; runtime: CodexRuntime; provider: CodexProvider; us
 /** Only an alias crosses the HTTP boundary; the email stays inside the runtime. */
 export function safeAccount(state: CodexAccountState, id = 'account-1') {
   const { email: _email, ...safe } = state;
-  const initials = (state.email?.split('@')[0].toUpperCase().match(/[BCDFGHJKLMNPQRSTVWXYZ]/g) ?? []).slice(0, 2).join('');
-  return { ...safe, id, alias: `Account ${id === 'account-2' ? 2 : 1}${initials ? ` ${initials}` : ''}` };
+  const initials = id === 'account-3' ? 'SN' : (state.email?.split('@')[0].toUpperCase().match(/[BCDFGHJKLMNPQRSTVWXYZ]/g) ?? []).slice(0, 2).join('');
+  const num = id.replace('account-', '');
+  return { ...safe, id, alias: `Account ${num}${initials ? ` ${initials}` : ''}` };
 }
 
 /** Two independent official runtimes. Selection never copies or swaps credential files. */
@@ -43,8 +44,8 @@ export class CodexAccounts implements LLMClient {
     this.create('account-1');
   }
   private create(id: AccountId, retainedMetrics?: CodexMetrics): Entry {
-    const runtime = this.factory(id === 'account-1' ? this.config.profileDirectory : join(this.config.privateDirectory, 'codex-account-2'), this.runtimeOverride);
-    const metrics = retainedMetrics ?? new CodexMetrics(join(this.dataDirectory, id === 'account-1' ? 'codex-metrics.json' : 'codex-account-2-metrics.json'));
+    const runtime = this.factory(id === 'account-1' ? this.config.profileDirectory : join(this.config.privateDirectory, `codex-${id}`), this.runtimeOverride);
+    const metrics = retainedMetrics ?? new CodexMetrics(join(this.dataDirectory, id === 'account-1' ? 'codex-metrics.json' : `codex-${id}-metrics.json`));
     const entry: Entry = { id, runtime, provider: new CodexProvider(this.config, runtime, metrics),
       usage: { status: 'idle', result: null, error: null }, usageEpoch: 0, managing: false };
     this.entries.set(id, entry); return entry;
@@ -79,9 +80,10 @@ export class CodexAccounts implements LLMClient {
   add() {
     if (this.maintenance) throw new CodexRuntimeError('codex_busy');
     if (!this.initialized) throw new CodexRuntimeError('codex_disabled');
-    if (this.entries.size >= 2) throw new CodexRuntimeError('codex_account_limit');
-    this.persist({ ...this.registry, accounts: [...this.registry.accounts, 'account-2'] });
-    return this.create('account-2');
+    if (this.entries.size >= 3) throw new CodexRuntimeError('codex_account_limit');
+    const nextId: AccountId = !this.entries.has('account-2') ? 'account-2' : 'account-3';
+    this.persist({ ...this.registry, accounts: [...this.registry.accounts, nextId] });
+    return this.create(nextId);
   }
   select(id: string) {
     if (this.maintenance) throw new CodexRuntimeError('codex_busy');
@@ -147,8 +149,8 @@ export class CodexAccounts implements LLMClient {
   async close() { await Promise.all([...this.entries.values()].map((e) => e.runtime.close())); }
   getDiagnostics() { return this.entry().provider.getDiagnostics(); }
   async chat(messages: LLMMessage[], opts?: LLMOptions): Promise<LLMResponse> {
-    // A trusted app pin overrides global selection. Resolve before any await so
-    // queued/inflight calls keep their account even if an administrator switches.
+    const fallbackOrder: AccountId[] = ['account-3', 'account-2', 'account-1'];
+    // Respect explicit app pin first, then manual selection (registry.selected).
     const entry = this.entry(opts?.codex?.accountId);
     const accountFallbackEnabled = opts?.codex?.accountFallbackEnabled ?? this.config.accountFallbackEnabled;
     if (this.maintenance || entry.managing) throw new LLMProviderError('codex_busy', 'codex', 'Account management in progress.', { statusCode: 503 });
@@ -163,13 +165,26 @@ export class CodexAccounts implements LLMClient {
     try { return await complete(entry); }
     catch (error) {
       if (!(error instanceof LLMProviderError) || error.code !== 'codex_quota_depleted' || !accountFallbackEnabled || opts?.signal?.aborted) throw error;
-      const alternate = this.entries.get(entry.id === 'account-1' ? 'account-2' : 'account-1');
-      if (!alternate || alternate.managing) throw error;
-      await alternate.provider.refresh();
-      const effort = opts?.codex?.reasoningEffort ?? this.config.reasoningEffort;
-      if (!alternate.runtime.connectedCached || alternate.provider.quotaState().depleted
-        || !alternate.provider.getDiagnostics().models.some((m) => m.model === opts?.model && m.supportedReasoningEfforts.includes(effort))) throw error;
-      return complete(alternate);
+      const alternates = fallbackOrder.filter((id) => id !== entry.id && this.entries.has(id));
+      let lastError = error;
+      for (const alternateId of alternates) {
+        const alternate = this.entries.get(alternateId);
+        if (!alternate || alternate.managing) continue;
+        await alternate.provider.refresh();
+        const effort = opts?.codex?.reasoningEffort ?? this.config.reasoningEffort;
+        if (!alternate.runtime.connectedCached || alternate.provider.quotaState().depleted
+          || !alternate.provider.getDiagnostics().models.some((m) => m.model === opts?.model && m.supportedReasoningEfforts.includes(effort))) continue;
+        try {
+          return await complete(alternate);
+        } catch (candidateError) {
+          if (candidateError instanceof LLMProviderError && candidateError.code === 'codex_quota_depleted') {
+            lastError = candidateError;
+            continue;
+          }
+          throw candidateError;
+        }
+      }
+      throw lastError;
     }
   }
   async *streamChat(messages: LLMMessage[], opts?: LLMOptions): AsyncGenerator<LLMStreamChunk, LLMResponse, void> {
@@ -180,11 +195,11 @@ export class CodexAccounts implements LLMClient {
     const entry = this.entry(id);
     const accountView = (e: Entry) => ({ ...safeAccount(e.runtime.cachedStatus(), e.id), inferenceAvailable: e.runtime.connectedCached && e.provider.getDiagnostics().available });
     return { account: accountView(entry), selectedAccountId: this.registry.selected, accountFallbackEnabled: this.config.accountFallbackEnabled, lastRouting: this.lastRouting,
-      maxAccounts: 2, inferenceEnabled: this.config.enabled, provider: entry.provider.getDiagnostics(),
+      maxAccounts: 3, inferenceEnabled: this.config.enabled, provider: entry.provider.getDiagnostics(),
       accounts: [...this.entries.values()].map(accountView), catalog: this.models(), usage: entry.usage };
   }
   publicQuota() {
-    return { enabled: this.config.enabled, maxAccounts: 2, accountFallbackEnabled: this.config.accountFallbackEnabled, lastRouting: this.lastRouting, accounts: [...this.entries.values()].map((entry) => {
+    return { enabled: this.config.enabled, maxAccounts: 3, accountFallbackEnabled: this.config.accountFallbackEnabled, lastRouting: this.lastRouting, accounts: [...this.entries.values()].map((entry) => {
       const state = safeAccount(entry.runtime.cachedStatus(), entry.id), d = entry.provider.getDiagnostics();
       return { id: entry.id, alias: state.alias, authenticated: state.authenticated, active: this.registry.selected === entry.id, depleted: entry.provider.quotaState().depleted,
         stale: d.quotaStale, observedAt: d.quota?.observedAt ?? null,

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { filterRetiredGeminiModelIds, isRetiredGeminiModelId } from '../../../lib/models.js';
+import { filterRetiredGeminiModelIds, isGeminiEmbeddingModelId, isRetiredGeminiModelId } from '../../../lib/models.js';
 import { GEMINI_DECISION_MODEL } from './decisions.js';
 import type { GeminiApiProviderConfig } from './types.js';
 import { fetchGeminiCatalog, geminiAccessDenial, type GeminiAccessDenial } from './catalogApi.js';
@@ -92,10 +92,17 @@ export class GeminiAccountModelCatalog {
     const key = this.config.keys.find((candidate) => candidate.id === accountId);
     if (!key || (dispatchedKey != null && key.key !== dispatchedKey) || (!reason && status !== 200)) return;
     if (!reason) {
-      const result = payload as { answers?: unknown; candidates?: unknown } | null;
+      const result = payload as {
+        answers?: unknown;
+        candidates?: unknown;
+        embeddings?: unknown;
+        embedding?: { values?: unknown };
+      } | null;
       const successful = model === GEMINI_DECISION_MODEL
         ? !!result?.answers && typeof result.answers === 'object' && !Array.isArray(result.answers)
-        : Array.isArray(result?.candidates);
+        : isGeminiEmbeddingModelId(model)
+          ? Array.isArray(result?.embeddings) || Array.isArray(result?.embedding?.values)
+          : Array.isArray(result?.candidates);
       if (!successful) return;
     }
     const old = this.data.accounts[accountId];
@@ -134,8 +141,10 @@ export class GeminiAccountModelCatalog {
           const catalog = await fetchGeminiCatalog(this.config, key.key);
           const models = filterRetiredGeminiModelIds(catalog
             .filter((model) => Array.isArray(model.supportedGenerationMethods)
-              && (model.supportedGenerationMethods.includes('generateContent') ||
-                (model.name === `models/${GEMINI_DECISION_MODEL}` && model.supportedGenerationMethods.includes('createDecision'))))
+              && (model.supportedGenerationMethods.includes('generateContent')
+                || model.supportedGenerationMethods.includes('embedContent')
+                || model.supportedGenerationMethods.includes('asyncBatchEmbedContent')
+                || (model.name === `models/${GEMINI_DECISION_MODEL}` && model.supportedGenerationMethods.includes('createDecision'))))
             .map((model) => String(model.name ?? '').replace(/^models\//, '').trim().toLowerCase())
             .filter(Boolean)).sort();
           const old = this.data.accounts[key.id];

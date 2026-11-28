@@ -11,7 +11,8 @@ export async function setupAccounts(t: any) {
   const profiles: string[] = [], states: CodexAccountState[] = [];
   const factory = (profileDirectory: string) => {
     profiles.push(profileDirectory);
-    const number = profileDirectory.endsWith('codex-account-2') ? 2 : 1;
+    const match = profileDirectory.match(/codex-account-(\d+)/);
+    const number = match ? Number(match[1]) : 1;
     const state: CodexAccountState = { enabled: true, running: true, authenticated: true, email: `fixture${number}@example.test`,
       accountType: 'chatgpt', planType: 'pro', runtimeVersion: 'fixture', requestedModel: 'gpt-6-astra', modelAvailable: true, reasonCode: null };
     states.push(state);

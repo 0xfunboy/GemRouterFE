@@ -7,6 +7,8 @@ export interface CompatibilityRoutes {
   apiBaseUrl?: string;
   models: string;
   chat: string;
+  embeddings?: string;
+  embed?: string;
   images?: string;
   responses?: string;
   tags?: string;
@@ -67,12 +69,14 @@ export function buildCompatibilityRoutes(baseUrl: string): Record<ApiSurface, Co
       baseUrl: root,
       models: `${root}/models`,
       chat: `${root}/chat/completions`,
+      embeddings: `${root}/embeddings`,
       images: `${root}/images/generations`,
     },
     openai: {
       baseUrl: `${root}/v1`,
       models: `${root}/v1/models`,
       chat: `${root}/v1/chat/completions`,
+      embeddings: `${root}/v1/embeddings`,
       images: `${root}/v1/images/generations`,
       responses: `${root}/v1/responses`,
     },
@@ -80,6 +84,7 @@ export function buildCompatibilityRoutes(baseUrl: string): Record<ApiSurface, Co
       baseUrl: root,
       models: `${root}/models`,
       chat: `${root}/chat/completions`,
+      embeddings: `${root}/embeddings`,
       images: `${root}/images/generations`,
     },
     ollama: {
@@ -89,6 +94,8 @@ export function buildCompatibilityRoutes(baseUrl: string): Record<ApiSurface, Co
       tags: `${root}/api/tags`,
       chat: `${root}/api/chat`,
       generate: `${root}/api/generate`,
+      embed: `${root}/api/embed`,
+      embeddings: `${root}/api/embeddings`,
       show: `${root}/api/show`,
       version: `${root}/api/version`,
     },

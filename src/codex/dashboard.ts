@@ -1,7 +1,7 @@
 /** Static shells: no embedded identity, profile paths or login secrets. */
 export const codexQuotaHtml = `
 <section class="panel section" id="codex-quota-section" lang="en">
-  <div class="section-head"><div><h3 class="section-title">Codex Token Quota</h3>
+  <div class="section-head"><div><div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.03</span><h3 class="section-title">Codex Token Quota</h3></div>
     <p class="section-copy">Reported account quota windows, including 5-hour usage when above zero. Shared with other Codex activity; remaining tokens and requests are not exposed.</p></div>
     <div class="meta-row" id="codex-quota-pills"></div></div>
   <div id="codex-runtime-update-banner" class="codex-runtime-banner hidden" role="status" aria-live="polite">
@@ -16,7 +16,7 @@ export const codexQuotaHtml = `
 
 export const codexAccountHtml = `
 <section class="panel section" id="codex-account-section" lang="en">
-  <div class="section-head"><div><h3 class="section-title">Codex Backend Routing</h3>
+  <div class="section-head"><div><div class="section-title-row"><span class="sec-num" aria-hidden="true">ADM.02</span><h3 class="section-title">Codex Backend Routing</h3></div>
     <p class="section-copy">Account-based text inference. Enable Codex per app, then choose a model and thinking level.</p></div>
     <div class="section-head-actions"><div class="meta-row" id="codex-account-pills"></div>
       <button type="button" class="secondary section-toggle" data-section-toggle="codex-account-panel" aria-controls="codex-account-panel" aria-expanded="false">
@@ -104,7 +104,7 @@ export const codexAccountScript = String.raw`
         try {
           const data = await request('/dashboard/codex-quota');
           document.getElementById('codex-quota-rows').innerHTML = codexQuotaRows(data.accounts || []);
-          document.getElementById('codex-quota-pills').innerHTML = '<span class="chip">Accounts ' + (data.accounts || []).filter(function(a) { return a.authenticated; }).length + '/2</span>'
+          document.getElementById('codex-quota-pills').innerHTML = '<span class="chip">Accounts ' + (data.accounts || []).filter(function(a) { return a.authenticated; }).length + '/' + (data.maxAccounts || 3) + '</span>'
             + '<span class="chip ' + (data.enabled ? 'good' : 'warn') + '">' + (data.enabled ? 'Codex enabled' : 'Codex disabled') + '</span>'
             + (data.lastRouting && data.lastRouting.fallbackReason ? '<span class="chip warn">Temporary quota fallback · ' + escapeHtml(data.lastRouting.accountId) + '</span>' : '');
         } catch { document.getElementById('codex-quota-rows').innerHTML = '<tr><td colspan="5" class="muted">Quota unavailable. Next automatic refresh will retry.</td></tr>'; }
@@ -160,7 +160,7 @@ export const codexAccountScript = String.raw`
         codexPanel.querySelectorAll('[data-codex-action]').forEach(function(button) {
           const action = button.dataset.codexAction;
           button.disabled = codexBusy || !a || !a.enabled
-            || (action === 'add' && codexSnapshot.accounts.length >= 2)
+            || (action === 'add' && codexSnapshot.accounts.length >= (codexSnapshot.maxAccounts || 3))
             || (action === 'select' && (!a.inferenceAvailable || a.id === codexSnapshot.selectedAccountId))
             || (action === 'login' && a.authenticated) || (['logout','usage'].includes(action) && !a.authenticated);
         });
@@ -172,7 +172,7 @@ export const codexAccountScript = String.raw`
         codexSelect.value = data.account.id;
         const a = data.account, connected = data.accounts.filter(function(a) { return a.authenticated; }).length;
         codexText('state', !a.enabled ? 'Codex is disabled on this server.' : a.alias + ' · ' + (a.authenticated ? 'Connected · plan ' + (a.planType || 'not reported') : 'Not connected') + (a.reasonCode ? ' · ' + a.reasonCode : ''));
-        document.getElementById('codex-account-pills').innerHTML = '<span class="chip ' + (connected ? 'good' : 'warn') + '">Codex OAuth ' + (connected ? 'available' : 'not connected') + '</span><span class="chip">Accounts ' + connected + '/2</span>'
+        document.getElementById('codex-account-pills').innerHTML = '<span class="chip ' + (connected ? 'good' : 'warn') + '">Codex OAuth ' + (connected ? 'available' : 'not connected') + '</span><span class="chip">Accounts ' + connected + '/' + (data.maxAccounts || 3) + '</span>'
           + '<span class="chip">' + escapeHtml((data.accounts.find(function(a) { return a.id === data.selectedAccountId; }) || {}).alias || 'No selection') + '</span>';
         renderCodexProvider(data.provider); renderCodexUsage(data.usage); codexButtons();
       }

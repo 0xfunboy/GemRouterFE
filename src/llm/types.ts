@@ -32,7 +32,7 @@ export interface LLMOptions {
     reasoningEffort?: string;
     fallbackEnabled?: boolean;
     /** App-pinned account; absent preserves the globally selected account. */
-    accountId?: 'account-1' | 'account-2';
+    accountId?: 'account-1' | 'account-2' | 'account-3';
     /** Account-to-account quota fallback, independent of Gemini fallback. */
     accountFallbackEnabled?: boolean;
   };

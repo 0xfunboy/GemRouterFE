@@ -33,6 +33,7 @@ test('multi-account routes protect mutations, expose no emails and never block o
   states[1].authenticated=true;
   await pool.refresh();
   assert.equal((await call('account/select',{accountId:'account-2'})).statusCode,200);
+  const created3=await call('accounts');assert.equal(created3.statusCode,201);assert.equal(created3.json().account.id,'account-3');
   assert.equal((await call('accounts')).json().error,'codex_account_limit');
   pool.entry().runtime.usage=async()=>{throw new Error('PRIVATE_RUNTIME_TOKEN');};
   assert.equal((await call('account/usage')).statusCode,202);await new Promise(setImmediate);

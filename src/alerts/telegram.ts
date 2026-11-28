@@ -75,7 +75,7 @@ export class TelegramAlerts {
   private unhealthy = new Map<string, number>();
   private errorEvents = new Map<string, number[]>();
   recordOutcome(accountId: string, code: string | null) {
-    if (!/^account-[12]$/.test(accountId)) return;
+    if (!/^account-[123]$/.test(accountId)) return;
     const key = `${accountId}:inference`;
     if (!code) { this.errorEvents.delete(key); this.condition(key, false, ''); return; }
     if (!['codex_timeout','codex_unreachable','codex_disconnected','codex_restrictions_unverified','codex_inference_failed','codex_invalid_output','codex_runtime_version_unsupported'].includes(code)) return;

@@ -48,6 +48,8 @@ test('two isolated profiles, persistent manual selection, private registry and i
   pool.add(); await pool.refresh(); pool.select('account-2');
   assert.equal(initialProfile, join(config.privateDirectory, 'codex'));
   assert.equal(profiles[1], join(config.privateDirectory, 'codex-account-2'));
+  pool.add();
+  assert.equal(profiles[2], join(config.privateDirectory, 'codex-account-3'));
   assert.throws(() => pool.add(), /codex_account_limit/);
   assert.throws(() => pool.select('../../auth.json'), /codex_account_not_found/);
   const registry = await readFile(join(config.privateDirectory, 'accounts.json'), 'utf8');

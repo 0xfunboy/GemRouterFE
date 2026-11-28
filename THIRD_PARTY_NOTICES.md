@@ -43,3 +43,9 @@ SOFTWARE.
 The archived MCP server and isolated smoke client used `@modelcontextprotocol/sdk`.
 That dependency is removed from the active provider branch. See the archived
 package's bundled license and upstream notices for its terms.
+
+## JetBrains Mono Font
+
+The dashboard self-hosts `docs/assets/jetbrains-mono-latin.woff2` from the
+JetBrains Mono project (`https://github.com/JetBrains/JetBrainsMono`),
+distributed under the SIL Open Font License, Version 1.1.

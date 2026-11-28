@@ -97,15 +97,25 @@ export const GEMINI_API_TIER1_LIMITS = {
     tpm: 50_000,
     rpd: 10_000,
   },
-  'gemini-embedding-001': {
-    rpm: 3000,
-    tpm: 1_000_000,
-    rpd: null,
+  'gemini-robotics-er-2-preview': {
+    rpm: 5,
+    tpm: 250_000,
+    rpd: 20,
   },
-  'gemini-embedding-002': {
-    rpm: 3000,
-    tpm: 1_000_000,
-    rpd: null,
+  'gemini-embedding-001': {
+    rpm: 100,
+    tpm: 30_000,
+    rpd: 1_000,
+  },
+  'gemini-embedding-2': {
+    rpm: 100,
+    tpm: 30_000,
+    rpd: 1_000,
+  },
+  'gemini-embedding-2-preview': {
+    rpm: 100,
+    tpm: 30_000,
+    rpd: 1_000,
   },
 } satisfies Record<string, GeminiApiRateLimit>;
 

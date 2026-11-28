@@ -21,6 +21,7 @@ import {
   describePublicModel,
   filterRetiredGeminiModelIds,
   inferModelCapabilities,
+  isGeminiEmbeddingModelId,
   isGeminiImageGenerationModelId,
   isGemRouterCompatibleModelCapabilities,
 } from './lib/models.js';
@@ -80,7 +81,7 @@ import { AdminSessionStore } from './store/adminSessions.js';
 import { AppStore, type ApiAppRecord } from './store/appStore.js';
 import { CompatibilityStore } from './store/compatibilityStore.js';
 import { InteractionStore } from './store/interactions.js';
-import { renderAppShell } from './ui.js';
+import { loadUiAsset, renderAppShell } from './ui.js';
 
 const PROJECT_NAME = 'GemRouter';
 const SERVICE_NAME = 'gem-router';
@@ -1279,6 +1280,7 @@ function mapLlmErrorToHttp(error: unknown): {
 
 function classifyInteractionRoute(route: string): string {
   if (route.includes('/images/generations')) return 'images';
+  if (route.includes('/embeddings') || route.includes('/api/embed')) return 'embeddings';
   if (route.includes('/chat/completions')) return 'chat';
   if (route.includes('/responses')) return 'responses';
   if (route.includes('/api/chat')) return 'ollama_chat';
@@ -1377,7 +1379,15 @@ function buildAdminModelCatalog(
 // accepted by config.modelIds. Provider-specific entries carry richer metadata;
 // configured entries absent from discovery still receive a safe capability fallback.
 function buildAppPickerModelCatalog(geminiApi: Record<string, unknown>): Array<Record<string, unknown>> {
-  const providerEntries = [...buildAdminModelCatalog(geminiApi), ...buildNvidiaCatalogEntries(),
+  const embeddingEntries = (config.geminiApi.enabled ? config.freeTierPolicy.embeddingModelIds : []).map((id) => ({
+    id,
+    displayName: id,
+    label: `${id} [embeddings]`,
+    provider: 'gemini-api',
+    supportedGenerationMethods: ['embedContent'],
+    capabilities: { chat: false, imageGeneration: false, live: false, nativeAudio: false, tts: false, embeddings: true, longRunning: false },
+  }));
+  const providerEntries = [...buildAdminModelCatalog(geminiApi), ...embeddingEntries, ...buildNvidiaCatalogEntries(),
     { id: GEMINI_DECISION_MODEL, displayName: 'Gemini Decision 1', provider: 'gemini-api',
       supportedGenerationMethods: ['createDecision'], capabilities: { chat: false, decisions: true } },
     ...codexLlm.models().map((model) => ({ id: model.model, provider: 'codex', displayName: model.displayName,
@@ -1698,6 +1708,7 @@ function getRuntimeSnapshot(
     models: [
       ...codexLlm.models().map((model) => model.model),
       ...buildCompatibleSurfaceModelIds(geminiApiDiagnostics, 'chat-or-image'),
+      ...(geminiApiAvailable ? config.freeTierPolicy.embeddingModelIds : []),
       ...(config.geminiApi.enabled && config.geminiApi.keys.some((key) =>
         key.enabled && (!key.models?.length || key.models.includes(GEMINI_DECISION_MODEL))) ? [GEMINI_DECISION_MODEL] : []),
       ...(Array.isArray(ollamaDiagnostics.models)
@@ -1755,10 +1766,10 @@ function unknownAllowedModels(values: unknown): string[] {
 
 function validateCodexAppPolicy(body: Record<string, unknown>): void {
   if (['codexEnabled', 'codexFallbackEnabled'].some((key) => body[key] !== undefined && typeof body[key] !== 'boolean')
-    || (body.codexAccountId !== undefined && body.codexAccountId !== null && body.codexAccountId !== 'account-1' && body.codexAccountId !== 'account-2')
+    || (body.codexAccountId !== undefined && body.codexAccountId !== null && body.codexAccountId !== 'account-1' && body.codexAccountId !== 'account-2' && body.codexAccountId !== 'account-3')
     || (body.codexAccountFallbackEnabled !== undefined && body.codexAccountFallbackEnabled !== null && typeof body.codexAccountFallbackEnabled !== 'boolean')
     || (body.codexReasoningEffort !== undefined && !isCodexReasoningEffort(body.codexReasoningEffort))) {
-    throw Object.assign(new Error('Invalid Codex app policy: use boolean flags, a supported reasoning effort and account-1/account-2 (or null to inherit).'), { statusCode: 400 });
+    throw Object.assign(new Error('Invalid Codex app policy: use boolean flags, a supported reasoning effort and account-1/account-2/account-3 (or null to inherit).'), { statusCode: 400 });
   }
 }
 
@@ -1766,13 +1777,13 @@ function listPublicEndpoints(): string[] {
   const endpoints = ['/', '/health', '/admin', '/auth/me', '/dashboard/summary'];
   if (config.geminiApi.enabled) endpoints.push('/v1beta/decisions');
   if (isSurfaceEnabled('openai')) {
-    endpoints.push('/v1/models', '/v1/provider/runtime', '/v1/provider/models', '/v1/provider/quota', '/v1/chat/completions', '/v1/responses', '/v1/images/generations');
+    endpoints.push('/v1/models', '/v1/provider/runtime', '/v1/provider/models', '/v1/provider/quota', '/v1/chat/completions', '/v1/responses', '/v1/images/generations', '/v1/embeddings');
   }
   if (isAnySurfaceEnabled(['gemrouter', 'deepseek'])) {
-    endpoints.push('/models', '/chat/completions', '/images/generations');
+    endpoints.push('/models', '/chat/completions', '/images/generations', '/embeddings');
   }
   if (isSurfaceEnabled('ollama')) {
-    endpoints.push('/api/version', '/api/tags', '/api/chat', '/api/generate', '/api/show');
+    endpoints.push('/api/version', '/api/tags', '/api/chat', '/api/generate', '/api/embed', '/api/embeddings', '/api/show');
   }
   return endpoints;
 }
@@ -3107,8 +3118,26 @@ app.addHook('onSend', async (request, reply, payload) => {
   return payload;
 });
 
+const ASSET_ROUTES: Record<string, { file: string; type: string }> = {
+  '/assets/social-preview.png': { file: 'GemRouter_Social_Preview.png', type: 'image/png' },
+  '/assets/logo-icon.png': { file: 'GemRouter_Icon_logo256.png', type: 'image/png' },
+  '/assets/jetbrains-mono-latin.woff2': { file: 'jetbrains-mono-latin.woff2', type: 'font/woff2' },
+};
+
+for (const [route, meta] of Object.entries(ASSET_ROUTES)) {
+  app.get(route, async (_request, reply) => {
+    const asset = loadUiAsset(meta.file);
+    if (!asset) return reply.code(404).send({ error: 'asset_not_found' });
+    return reply
+      .header('cache-control', 'public, max-age=86400')
+      .type(meta.type)
+      .send(asset);
+  });
+}
+
 app.get('/', async (request, reply) => {
   if (config.dashboardEnabled && wantsHtmlShell(request)) {
+    const baseUrl = inferPublicBaseUrl(request).replace(/\/+$/, '');
     return reply
       .type('text/html; charset=utf-8')
       .send(
@@ -3116,6 +3145,7 @@ app.get('/', async (request, reply) => {
           projectName: PROJECT_NAME,
           modelIds: config.modelIds,
           publicBaseUrl: inferPublicBaseUrl(request),
+          socialPreviewUrl: `${baseUrl}/assets/social-preview.png`,
         }),
       );
   }
@@ -3128,17 +3158,19 @@ app.get('/', async (request, reply) => {
   };
 });
 
-app.get('/admin', async (request, reply) =>
-  reply
+app.get('/admin', async (request, reply) => {
+  const baseUrl = inferPublicBaseUrl(request).replace(/\/+$/, '');
+  return reply
     .type('text/html; charset=utf-8')
     .send(
       renderAppShell({
         projectName: PROJECT_NAME,
         modelIds: config.modelIds,
         publicBaseUrl: inferPublicBaseUrl(request),
+        socialPreviewUrl: `${baseUrl}/assets/social-preview.png`,
       }),
-    ),
-);
+    );
+});
 
 app.get('/health', async (request) => getRuntimeSnapshot(request));
 
@@ -4003,46 +4035,201 @@ app.post<{ Body: ChatCompletionsRequest }>('/chat/completions', async (request, 
   handleChatCompletionsRequest(request, reply, 'gemrouter'),
 );
 
-// Embeddings: served only by the local Ollama embedding model, on direct request, no fallback.
+// Embeddings: served by configured Google free-tier embedding models (with quota pooling)
+// and/or local Ollama embedding model when enabled.
+async function executeEmbeddingsForApp(input: {
+  request: FastifyRequest;
+  reply: FastifyReply;
+  access: AuthenticatedClientAccess;
+  rawModel: unknown;
+  rawInput: unknown;
+  dimensions?: unknown;
+}): Promise<{ model: string; vectors: number[][]; promptTokens: number } | null> {
+  const { request, reply, access } = input;
+  const model = normalizeModelId(String(input.rawModel ?? config.freeTierPolicy.embeddingModelIds[0] ?? ''));
+  const inputs = Array.isArray(input.rawInput)
+    ? input.rawInput.map((value) => String(value ?? ''))
+    : input.rawInput === undefined || input.rawInput === null
+      ? []
+      : [String(input.rawInput)];
+  if (inputs.length === 0) {
+    sendError(reply, 400, {
+      message: 'input is required',
+      type: 'invalid_request_error',
+      code: 'invalid_embedding_input',
+      param: 'input',
+    });
+    return null;
+  }
+  const promptTokens = inputs.reduce((total, text) => total + Math.max(1, Math.ceil(text.length / 4)), 0);
+
+  if (config.ollamaLocal.enabled && ollamaLocalLlm.isEmbeddingModel(model)) {
+    try {
+      const vectors = await ollamaLocalLlm.embed(config.ollamaLocal.embeddingModel as string, inputs);
+      return { model, vectors, promptTokens };
+    } catch (error) {
+      sendError(reply, 502, {
+        message: error instanceof Error ? error.message : 'Local embedding model failed',
+        type: 'server_error',
+        code: 'ollama_local_embedding_failed',
+      });
+      return null;
+    }
+  }
+
+  const isAllowedGeminiEmbed =
+    config.geminiApi.enabled &&
+    isGeminiEmbeddingModelId(model) &&
+    config.freeTierPolicy.embeddingModelIds.includes(model);
+  if (!isAllowedGeminiEmbed) {
+    const available = [
+      ...(config.ollamaLocal.enabled && config.ollamaLocal.embeddingModel ? [config.ollamaLocal.embeddingModel] : []),
+      ...(config.geminiApi.enabled ? config.freeTierPolicy.embeddingModelIds : []),
+    ];
+    sendError(reply, 404, {
+      message: `Embedding model ${model} is unavailable.${available.length ? ` Available: ${available.join(', ')}` : ''}`,
+      type: 'invalid_request_error',
+      code: 'embedding_model_not_available',
+      param: 'model',
+    });
+    return null;
+  }
+
+  if (!ensureModelAllowed(reply, access.app, model)) return null;
+  const dimsValue = typeof input.dimensions === 'number' && Number.isInteger(input.dimensions) && input.dimensions > 0
+    ? input.dimensions
+    : undefined;
+  const route = request.url;
+  const previewInput = inputs.length === 1 ? inputs[0] : `${inputs.length} inputs · ${inputs[0]}`;
+  const messages: LLMMessage[] = [{ role: 'user', content: previewInput }];
+  try {
+    const result = await geminiApiLlm.embed(model, inputs, { dimensions: dimsValue, signal: request.signal });
+    const usage = { prompt_tokens: promptTokens, completion_tokens: 0, total_tokens: promptTokens };
+    reply
+      .header('x-gemrouter-backend', 'gemini-api')
+      .header('x-gemrouter-provider', 'gemini-api')
+      .header('x-gemrouter-backend-model', result.model)
+      .header('x-gemrouter-api-key-id', result.keyId)
+      .header('x-gemrouter-quota-group', result.quotaGroup);
+    recordInteraction({
+      request,
+      route,
+      appRecord: access.app,
+      model,
+      requestedModel: model,
+      messages,
+      responseText: `embedding[${result.embeddings.length}x${result.embeddings[0]?.length ?? 0}]`,
+      usage,
+      status: 'succeeded',
+      statusCode: 200,
+      provider: 'gemini-api',
+      response: { backend: 'gemini-api', backendModel: result.model, apiKeyId: result.keyId, quotaGroup: result.quotaGroup },
+    });
+    audit.write({
+      type: 'embeddings.completed',
+      requestId: request.id,
+      appId: access.app.id,
+      route,
+      model,
+      statusCode: 200,
+      latencyMs: Date.now() - getStartedAt(request),
+      details: { backend: 'gemini-api', count: result.embeddings.length, dims: result.embeddings[0]?.length ?? 0 },
+    });
+    return { model, vectors: result.embeddings, promptTokens };
+  } catch (error) {
+    const http = mapLlmErrorToHttp(error);
+    applyErrorHeaders(reply, error);
+    recordInteraction({
+      request,
+      route,
+      appRecord: access.app,
+      model,
+      requestedModel: model,
+      messages,
+      status: 'failed',
+      statusCode: http.statusCode,
+      llmError: error,
+      error: http.message,
+    });
+    audit.write({
+      type: 'embeddings.error',
+      requestId: request.id,
+      appId: access.app.id,
+      route,
+      model,
+      statusCode: http.statusCode,
+      latencyMs: Date.now() - getStartedAt(request),
+      details: { error: http.message, code: http.code },
+    });
+    sendError(reply, http.statusCode, { message: http.message, type: http.type, code: http.code });
+    return null;
+  }
+}
+
 async function handleEmbeddingsRequest(
-  request: FastifyRequest<{ Body: { model?: string; input?: unknown } }>,
+  request: FastifyRequest<{ Body: { model?: string; input?: unknown; dimensions?: number } }>,
   reply: FastifyReply,
 ): Promise<FastifyReply | Record<string, unknown>> {
   const access = await ensureClientAccess(request, reply);
   if (!access) return reply;
   try {
-    const model = normalizeModelId(String(request.body?.model ?? ''));
-    if (!config.ollamaLocal.enabled || !ollamaLocalLlm.isEmbeddingModel(model)) {
-      return sendError(reply, 404, {
-        message: `Embeddings are only served by the local embedding model${config.ollamaLocal.embeddingModel ? ` (${config.ollamaLocal.embeddingModel})` : ''}`,
-        type: 'invalid_request_error',
-        code: 'embedding_model_not_available',
-        param: 'model',
-      });
-    }
-    const rawInput = request.body?.input;
-    const inputs = Array.isArray(rawInput)
-      ? rawInput.map((value) => String(value))
-      : [String(rawInput ?? '')];
-    const vectors = await ollamaLocalLlm.embed(config.ollamaLocal.embeddingModel as string, inputs);
-    const promptTokens = inputs.reduce((total, text) => total + Math.ceil(text.length / 4), 0);
+    const result = await executeEmbeddingsForApp({
+      request,
+      reply,
+      access,
+      rawModel: request.body?.model,
+      rawInput: request.body?.input,
+      dimensions: request.body?.dimensions,
+    });
+    if (!result) return reply;
     return {
       object: 'list',
-      data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })),
-      model,
-      usage: { prompt_tokens: promptTokens, total_tokens: promptTokens },
+      data: result.vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })),
+      model: result.model,
+      usage: { prompt_tokens: result.promptTokens, total_tokens: result.promptTokens },
     };
-  } catch (error) {
-    return sendError(reply, 502, {
-      message: error instanceof Error ? error.message : 'Local embedding model failed',
-      type: 'server_error',
-      code: 'ollama_local_embedding_failed',
-    });
   } finally {
     access.release();
   }
 }
-app.post<{ Body: { model?: string; input?: unknown } }>('/v1/embeddings', async (request, reply) => handleEmbeddingsRequest(request, reply));
+app.post<{ Body: { model?: string; input?: unknown; dimensions?: number } }>('/v1/embeddings', async (request, reply) => handleEmbeddingsRequest(request, reply));
+app.post<{ Body: { model?: string; input?: unknown; dimensions?: number } }>('/api/embed', async (request, reply) => {
+  if (!ensureOllamaSurfaceEnabled(reply)) return reply;
+  const access = await ensureClientAccess(request, reply);
+  if (!access) return reply;
+  try {
+    const result = await executeEmbeddingsForApp({
+      request,
+      reply,
+      access,
+      rawModel: request.body?.model,
+      rawInput: request.body?.input,
+      dimensions: request.body?.dimensions,
+    });
+    if (!result) return reply;
+    return { model: result.model, embeddings: result.vectors };
+  } finally {
+    access.release();
+  }
+});
+app.post<{ Body: { model?: string; prompt?: unknown } }>('/api/embeddings', async (request, reply) => {
+  if (!ensureOllamaSurfaceEnabled(reply)) return reply;
+  const access = await ensureClientAccess(request, reply);
+  if (!access) return reply;
+  try {
+    const result = await executeEmbeddingsForApp({
+      request,
+      reply,
+      access,
+      rawModel: request.body?.model,
+      rawInput: request.body?.prompt,
+    });
+    if (!result) return reply;
+    return { embedding: result.vectors[0] ?? [] };
+  } finally {
+    access.release();
+  }
+});
 app.post('/v1beta/decisions', async (request, reply) => {
   const access = await ensureClientAccess(request, reply);
   if (!access) return reply;
@@ -4073,7 +4260,7 @@ app.post('/v1beta/decisions', async (request, reply) => {
     access.release();
   }
 });
-app.post<{ Body: { model?: string; input?: unknown } }>('/embeddings', async (request, reply) => handleEmbeddingsRequest(request, reply));
+app.post<{ Body: { model?: string; input?: unknown; dimensions?: number } }>('/embeddings', async (request, reply) => handleEmbeddingsRequest(request, reply));
 app.post<{ Body: ChatCompletionsRequest }>('/v1/vision', async (request, reply) => handleVisionRequest(request, reply));
 app.post<{ Body: ChatCompletionsRequest }>('/vision', async (request, reply) => handleVisionRequest(request, reply));
 
@@ -4210,7 +4397,7 @@ app.post<{
     codexEnabled?: boolean;
     codexReasoningEffort?: string;
     codexFallbackEnabled?: boolean;
-    codexAccountId?: 'account-1' | 'account-2' | null;
+    codexAccountId?: 'account-1' | 'account-2' | 'account-3' | null;
     codexAccountFallbackEnabled?: boolean | null;
     allowedModels?: string[];
     sessionNamespace?: string;
@@ -4295,7 +4482,7 @@ app.put<{
     codexEnabled?: boolean;
     codexReasoningEffort?: string;
     codexFallbackEnabled?: boolean;
-    codexAccountId?: 'account-1' | 'account-2' | null;
+    codexAccountId?: 'account-1' | 'account-2' | 'account-3' | null;
     codexAccountFallbackEnabled?: boolean | null;
     allowedModels?: string[];
     sessionNamespace?: string;

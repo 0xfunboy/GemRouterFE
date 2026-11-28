@@ -19,7 +19,7 @@ export function registerCodexAccountRoutes(app: FastifyInstance, accounts: Codex
     if (!reference) throw new CodexRuntimeError('codex_admin_session_required');
     return createHash('sha256').update(`codex-account-login:${reference}`).digest('hex');
   };
-  const idSchema = z.object({ accountId: z.enum(['account-1', 'account-2']).optional() }).strict();
+  const idSchema = z.object({ accountId: z.enum(['account-1', 'account-2', 'account-3']).optional() }).strict();
   const bodyId = (request: FastifyRequest) => idSchema.parse(request.body ?? {}).accountId;
   const queryId = (request: FastifyRequest) => idSchema.parse(request.query ?? {}).accountId;
   // Cached, deliberately minimal public projection. Never contacts upstream on guest traffic.
@@ -57,7 +57,7 @@ export function registerCodexAccountRoutes(app: FastifyInstance, accounts: Codex
       return reply.code(201).send(accounts.snapshot(entry.id));
     });
     scoped.post('/admin/codex/account/select', async (request) => {
-      const id = z.object({ accountId: z.enum(['account-1', 'account-2']) }).strict().parse(request.body).accountId;
+      const id = z.object({ accountId: z.enum(['account-1', 'account-2', 'account-3']) }).strict().parse(request.body).accountId;
       accounts.select(id);
       hooks.audit({ type: 'codex.account.selected', requestId: request.id, details: { accountId: id } });
       return accounts.snapshot(id);

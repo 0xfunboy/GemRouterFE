@@ -228,4 +228,60 @@ describe('NVIDIA client resilience', () => {
     );
     assert.equal(calls, 0);
   });
+
+  it('rejects a length-truncated invalid JSON completion so fallback/hedge can recover', async () => {
+    globalThis.fetch = async (_url, init) => sseResponse(init?.signal as AbortSignal | undefined, [
+      {
+        afterMs: 1,
+        payload: JSON.stringify({ choices: [{ delta: { content: '{"ask":true,"kind' }, finish_reason: 'length' }] }),
+      },
+      { afterMs: 3, payload: '[DONE]' },
+    ]);
+    const llm = createNvidiaClient(config([mediumModel('vendor/model-a')]));
+
+    await assert.rejects(
+      llm.chat(
+        [
+          { role: 'system', content: 'Return only a valid JSON object.' },
+          { role: 'user', content: 'decide' },
+        ],
+        {
+          model: 'vendor/model-a',
+          __nvidiaRouterHedge: true,
+        } as LLMOptions & { __nvidiaRouterHedge?: true },
+      ),
+      (error: unknown) =>
+        error instanceof LLMProviderError
+        && error.code === 'nvidia_empty_response'
+        && error.options.fallbackEligible === true,
+    );
+  });
+
+  it('keeps a length-terminated completion when JSON is valid or prose was expected', async () => {
+    globalThis.fetch = async (_url, init) => sseResponse(init?.signal as AbortSignal | undefined, [
+      {
+        afterMs: 1,
+        payload: JSON.stringify({ choices: [{ delta: { content: '{"ok":true}' }, finish_reason: 'length' }] }),
+      },
+      { afterMs: 3, payload: '[DONE]' },
+    ]);
+    const llm = createNvidiaClient(config([mediumModel('vendor/model-a')]));
+
+    const validJson = await llm.chat(
+      [{ role: 'system', content: 'Return only a valid JSON object.' }, { role: 'user', content: 'ping' }],
+      { model: 'vendor/model-a' },
+    );
+    assert.equal(validJson.content, '{"ok":true}');
+    assert.equal(validJson.finishReason, 'length');
+
+    globalThis.fetch = async (_url, init) => sseResponse(init?.signal as AbortSignal | undefined, [
+      {
+        afterMs: 1,
+        payload: JSON.stringify({ choices: [{ delta: { content: 'Short truncated prose' }, finish_reason: 'length' }] }),
+      },
+      { afterMs: 3, payload: '[DONE]' },
+    ]);
+    const prose = await llm.chat([{ role: 'user', content: 'hello' }], { model: 'vendor/model-a' });
+    assert.equal(prose.content, 'Short truncated prose');
+  });
 });

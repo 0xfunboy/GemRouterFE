@@ -630,6 +630,7 @@ const TEXT_MODEL_CAPABILITY_RANK: Record<string, number> = {
   'gemini-3.5-flash': 360,
   'gemini-3-flash': 340,
   'gemini-3-flash-preview': 340,
+  'gemini-robotics-er-2-preview': 335,
   'gemma-4-31b-it': 320,
   'gemini-2.5-flash': 310,
   'gemma-4-26b-a4b-it': 285,
@@ -904,9 +905,25 @@ interface GeminiRequestBudget {
   backpressureWaitMs: number;
 }
 
+export interface GeminiEmbeddingResult {
+  embeddings: number[][];
+  model: string;
+  keyId: string;
+  quotaGroup: string;
+  estimatedTokens: number;
+}
+
+export interface GeminiEmbeddingClient {
+  embed: (
+    model: string,
+    inputs: string[],
+    options?: { dimensions?: number; signal?: AbortSignal },
+  ) => Promise<GeminiEmbeddingResult>;
+}
+
 type GeminiDecisionClient = { decide: (input: unknown, signal?: AbortSignal) => Promise<GeminiDecisionResult> };
 
-export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClient & GeminiDecisionClient {
+export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClient & GeminiDecisionClient & GeminiEmbeddingClient {
   const ledger = new GeminiApiQuotaLedger(config);
   const accountCatalog = new GeminiAccountModelCatalog(config);
   let keyPool = new GeminiApiKeyPool(config, ledger, accountCatalog);
@@ -1523,6 +1540,136 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       }
     },
 
+    async embed(rawModel, inputs, options): Promise<GeminiEmbeddingResult> {
+      const model = normalizeGeminiApiModel(rawModel);
+      if (isRetiredGeminiModelId(model) || !isGeminiEmbeddingModelId(model)) {
+        throw new GeminiApiProviderError('gemini_api_model_not_found', `Embedding model ${model} is unavailable.`, {
+          statusCode: 404,
+          fallbackEligible: false,
+          upstreamModel: model,
+        });
+      }
+      const cleanInputs = inputs.map((text) => String(text ?? ''));
+      if (cleanInputs.length === 0) {
+        throw new GeminiApiProviderError('gemini_api_invalid_request', 'Embedding input cannot be empty.', {
+          statusCode: 400,
+          fallbackEligible: false,
+          upstreamModel: model,
+        });
+      }
+      const totalChars = cleanInputs.reduce((sum, text) => sum + text.length, 0);
+      const estimatedTokens = Math.max(1, Math.ceil((totalChars / 4) * 1.15));
+      const deadline = AbortSignal.timeout(config.timeoutMs);
+      const signal = options?.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+      const dimensions = typeof options?.dimensions === 'number' && Number.isInteger(options.dimensions) && options.dimensions > 0
+        ? options.dimensions
+        : undefined;
+      const excludeKeyIds: string[] = [];
+      let previousError: GeminiApiProviderError | undefined;
+
+      while (true) {
+        signal.throwIfAborted();
+        let reservation: GeminiApiKeyReservation;
+        try {
+          reservation = keyPool.reserve(model, estimatedTokens, { excludeKeyIds });
+        } catch (error) {
+          throw previousError ?? error;
+        }
+        const dispatchedKey = reservation.key.key;
+        const base = `${config.baseUrl.replace(/\/+$/, '')}/${config.version}/models/${encodeURIComponent(model)}`;
+        const isBatch = cleanInputs.length > 1;
+        const endpoint = isBatch ? `${base}:batchEmbedContents` : `${base}:embedContent`;
+        ledger.markDispatched({
+          quotaGroup: reservation.key.quotaGroup,
+          keyId: reservation.key.id,
+          model,
+          requestId: reservation.requestId,
+        });
+        try {
+          const allVectors: number[][] = [];
+          const chunkSize = 100;
+          if (!isBatch) {
+            const response = await fetch(withKey(endpoint, dispatchedKey), {
+              method: 'POST',
+              redirect: 'error',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: `models/${model}`,
+                content: { parts: [{ text: cleanInputs[0] }] },
+                ...(dimensions ? { outputDimensionality: dimensions } : {}),
+              }),
+              signal,
+            });
+            const payload = await response.json().catch(() => ({})) as { embedding?: { values?: number[] } };
+            accountCatalog.observeInference(reservation.key.id, model, response.status, payload, dispatchedKey);
+            if (!response.ok) throw recordGeminiHttpFailure(response, payload, endpoint, model, reservation);
+            if (!Array.isArray(payload.embedding?.values)) throw new Error('Invalid upstream embedding payload.');
+            allVectors.push(payload.embedding.values);
+            ledger.markSuccess({
+              quotaGroup: reservation.key.quotaGroup,
+              keyId: reservation.key.id,
+              model,
+              requestId: reservation.requestId,
+              promptTokens: estimatedTokens,
+              upstreamHeaders: captureRateLimitHeaders(response),
+            });
+          } else {
+            let lastHeaders: Record<string, string> = {};
+            for (let offset = 0; offset < cleanInputs.length; offset += chunkSize) {
+              const slice = cleanInputs.slice(offset, offset + chunkSize);
+              const response = await fetch(withKey(endpoint, dispatchedKey), {
+                method: 'POST',
+                redirect: 'error',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  requests: slice.map((text) => ({
+                    model: `models/${model}`,
+                    content: { parts: [{ text }] },
+                    ...(dimensions ? { outputDimensionality: dimensions } : {}),
+                  })),
+                }),
+                signal,
+              });
+              const payload = await response.json().catch(() => ({})) as { embeddings?: Array<{ values?: number[] }> };
+              accountCatalog.observeInference(reservation.key.id, model, response.status, payload, dispatchedKey);
+              if (!response.ok) throw recordGeminiHttpFailure(response, payload, endpoint, model, reservation);
+              if (!Array.isArray(payload.embeddings) || payload.embeddings.some((e) => !Array.isArray(e?.values))) {
+                throw new Error('Invalid upstream batch embedding payload.');
+              }
+              for (const item of payload.embeddings) allVectors.push(item.values!);
+              lastHeaders = captureRateLimitHeaders(response);
+            }
+            ledger.markSuccess({
+              quotaGroup: reservation.key.quotaGroup,
+              keyId: reservation.key.id,
+              model,
+              requestId: reservation.requestId,
+              promptTokens: estimatedTokens,
+              upstreamHeaders: lastHeaders,
+            });
+          }
+          lastSelectedKeyId = reservation.key.id;
+          lastSelectedQuotaGroup = reservation.key.quotaGroup;
+          lastResolvedModel = model;
+          lastSuccessAt = nowIso();
+          return {
+            embeddings: allVectors,
+            model,
+            keyId: reservation.key.id,
+            quotaGroup: reservation.key.quotaGroup,
+            estimatedTokens,
+          };
+        } catch (error) {
+          const providerError = normalizeError(error, endpoint, model, reservation, true);
+          excludeKeyIds.push(reservation.key.id);
+          if (!shouldRetryWithAnotherKey(providerError) || excludeKeyIds.length >= GEMINI_MAX_KEY_FANOUT_PER_MODEL) {
+            throw providerError;
+          }
+          previousError = providerError;
+        }
+      }
+    },
+
     async chat(messages, opts): Promise<LLMResponse> {
       return generate(messages, opts);
     },
@@ -1662,13 +1809,14 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
               displayName: typeof model.displayName === 'string' ? model.displayName : id,
               supportedGenerationMethods: methods,
               chat: methods.includes('generateContent'),
+              embed: methods.includes('embedContent') || methods.includes('asyncBatchEmbedContent'),
               decisions: id === GEMINI_DECISION_MODEL && methods.includes('createDecision'),
               routingAvailable: accountCatalog.allows(account.id, id)
                 && (!account.models?.length || account.models.includes(id)),
               limit,
             };
           })
-          .filter((model) => (model.chat || model.decisions) && !isRetiredGeminiModelId(model.id))
+          .filter((model) => (model.chat || model.embed || model.decisions) && !isRetiredGeminiModelId(model.id))
           .sort((left, right) => left.id.localeCompare(right.id));
         return { ok: true, accountId, quotaGroup: account.quotaGroup, models };
       } catch (error) {
@@ -1738,7 +1886,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       }
       finally { activeAccountProbes--; }
     },
-  } as LLMClient & GeminiDecisionClient & {
+  } as LLMClient & GeminiDecisionClient & GeminiEmbeddingClient & {
     health: () => Record<string, unknown>;
     discoverModels: () => Promise<Record<string, unknown>>;
     refreshAccountModels: () => Promise<Record<string, unknown>>;

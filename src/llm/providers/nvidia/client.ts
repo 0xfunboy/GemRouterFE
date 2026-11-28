@@ -59,6 +59,31 @@ function stripReasoning(content: string): string {
   return content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 }
 
+function expectsJsonPayload(messages: LLMMessage[], opts?: LLMOptions): boolean {
+  if (opts?.semanticProfile?.outputMode === 'json') return true;
+  return messages.some((message) =>
+    message.role === 'system'
+    && /\b(?:return|output|respond)\s+(?:only\s+)?(?:with\s+)?(?:a\s+)?valid\s+json\b|json mode is active/i.test(message.content),
+  );
+}
+
+function isTruncatedJsonCompletion(
+  content: string,
+  finishReason: AttemptResult['finishReason'],
+  jsonExpected: boolean,
+): boolean {
+  if (finishReason !== 'length') return false;
+  const trimmed = content.trim();
+  const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  if (!jsonExpected && !(unfenced.startsWith('{') || unfenced.startsWith('['))) return false;
+  try {
+    JSON.parse(unfenced);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function parseRetryAfterMs(headers: Headers): number | null {
   const raw = headers.get('retry-after');
   if (!raw) return null;
@@ -289,6 +314,9 @@ export function createNvidiaClient(config: NvidiaProviderConfig): NvidiaClient {
         stream: true,
         stream_options: { include_usage: true },
       };
+      if (!includeThoughts) {
+        body.chat_template_kwargs = { enable_thinking: false };
+      }
       if (typeof opts?.maxTokens === 'number' && opts.maxTokens > 0) body.max_tokens = opts.maxTokens;
       if (typeof opts?.temperature === 'number') body.temperature = opts.temperature;
 
@@ -428,6 +456,13 @@ export function createNvidiaClient(config: NvidiaProviderConfig): NvidiaClient {
       const cleaned = includeThoughts ? content.trim() : visibleCleaned;
       if (!cleaned || !visibleCleaned) {
         throw new NvidiaProviderError('nvidia_empty_response', `NVIDIA ${model} returned no usable content.`, {
+          statusCode: 502,
+          fallbackEligible: true,
+          upstreamModel: model,
+        });
+      }
+      if (isTruncatedJsonCompletion(visibleCleaned, finishReason, expectsJsonPayload(messages, opts))) {
+        throw new NvidiaProviderError('nvidia_empty_response', `NVIDIA ${model} truncated a JSON completion (finishReason=length).`, {
           statusCode: 502,
           fallbackEligible: true,
           upstreamModel: model,
@@ -656,7 +691,7 @@ export function createNvidiaClient(config: NvidiaProviderConfig): NvidiaClient {
           const result = await runAttempt(
             target.id,
             [{ role: 'user', content: PROBE_PROMPT }],
-            { maxTokens: config.probeMaxTokens, temperature: 0 },
+            { maxTokens: Math.max(config.probeMaxTokens, 128), temperature: 0, thinking: { includeThoughts: false } },
             controller.signal,
             () => {},
           );

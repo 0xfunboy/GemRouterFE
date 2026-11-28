@@ -195,3 +195,38 @@ test('Telegram config validates bounded numeric destinations and does not enable
   assert.throws(() => readTelegramConfig({ GEMROUTER_TELEGRAM_BOT_TOKEN: 'invalid' }));
   assert.throws(() => readTelegramConfig({ GEMROUTER_TELEGRAM_CHAT_IDS: '@arbitrary' }));
 });
+
+test('three accounts: new account-3 is placed in 2nd position in fallback queue when primary is depleted', async (t) => {
+  const { pool } = await setupAccounts(t);
+  pool.add(); // adds account-2
+  pool.add(); // adds account-3
+  await pool.refresh();
+  pool.select('account-2'); // account-2 is primary (1st position)
+
+  // Primary (account-2) has exhausted quota
+  pool.entry('account-2').runtime.quota = async () => quota(100);
+  // Account-3 has available quota
+  pool.entry('account-3').runtime.quota = async () => quota(1);
+  // Account-1 also has available quota
+  pool.entry('account-1').runtime.quota = async () => quota(1);
+  await pool.refresh();
+
+  // Falls back to account-3 in 2nd position
+  const res1 = await pool.chat(messages, options);
+  assert.equal(res1.codexAccountId, 'account-3');
+  assert.equal(res1.codexAccountFallbackFrom, 'account-2');
+
+  // Now account-3 is ALSO depleted
+  pool.entry('account-3').runtime.quota = async () => quota(100);
+  await pool.refresh();
+
+  // Falls back to account-1 in 3rd position
+  const res2 = await pool.chat(messages, options);
+  assert.equal(res2.codexAccountId, 'account-1');
+  assert.equal(res2.codexAccountFallbackFrom, 'account-2');
+
+  // When all are depleted, fails with codex_quota_depleted for Gemini fallback
+  pool.entry('account-1').runtime.quota = async () => quota(100);
+  await pool.refresh();
+  await assert.rejects(pool.chat(messages, options), { code: 'codex_quota_depleted' });
+});

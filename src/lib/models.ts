@@ -7,8 +7,9 @@ export const DEFAULT_DIRECT_MODEL_IDS = [
   'gemini-3.7-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
+  'gemini-robotics-er-2-preview',
+  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemma-4-31b-it',
   'gemma-4-26b-a4b-it',
@@ -20,8 +21,9 @@ export const DEFAULT_FREE_TIER_TEXT_MODEL_IDS = [
   'gemini-3.7-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
+  'gemini-robotics-er-2-preview',
+  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemma-4-31b-it',
   'gemma-4-26b-a4b-it',
@@ -58,6 +60,7 @@ export function filterRetiredGeminiModelIds(values: readonly string[]): string[]
 
 export const DEFAULT_FREE_TIER_EMBEDDING_MODEL_IDS = [
   'gemini-embedding-2',
+  'gemini-embedding-001',
 ] as const;
 
 export const DEFAULT_TEXT_FALLBACK_MODEL_IDS = [
@@ -66,8 +69,9 @@ export const DEFAULT_TEXT_FALLBACK_MODEL_IDS = [
   'gemini-3.7-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
+  'gemini-robotics-er-2-preview',
+  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemma-4-31b-it',
   'gemma-4-26b-a4b-it',

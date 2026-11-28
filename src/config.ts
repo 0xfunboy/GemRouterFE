@@ -176,11 +176,15 @@ function normalizeBackendId(value: string): LLMBackendId | null {
 }
 
 const DEFAULT_NVIDIA_MODELS: NvidiaModelConfig[] = [
-  { id: 'deepseek-ai/deepseek-v4-pro-0813', tier: 'large', enabled: true, probe: true, aliases: ['deepseek4', 'deepseek-v4'] },
   { id: 'nvidia/nemotron-3-ultra-550b-a55b', tier: 'large', enabled: true, probe: true },
-  { id: 'minimaxai/minimax-m3', tier: 'large', enabled: true, probe: true },
-  { id: 'google/gemma-4-31b-it', tier: 'medium', enabled: true, probe: true, aliases: ['gemma-4-31b-it'] },
-  { id: 'nvidia/nemotron-3-super-120b-a12b', tier: 'medium', enabled: true, probe: true },
+  { id: 'minimaxai/minimax-m3.1-flash', tier: 'large', enabled: true, probe: true, aliases: ['minimax-m3.1-flash'] },
+  { id: 'mistralai/mistral-large-4-1t-a52b', tier: 'large', enabled: true, probe: true, aliases: ['mistral-large-4'] },
+  { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tier: 'medium', enabled: true, probe: true },
+  { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', tier: 'medium', enabled: true, probe: true },
+  { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', tier: 'medium', enabled: true, probe: true },
+  { id: 'stepfun-ai/step-5-preview', tier: 'medium', enabled: true, probe: true },
+  { id: 'nvidia/nemotron-3.5-bolt-e4b', tier: 'small', enabled: true, probe: true },
+  { id: 'poolside/laguna-xs-2.1', tier: 'small', enabled: true, probe: true },
 ];
 
 function readNvidiaModels(env: Record<string, string | undefined>, modelsPath: string): NvidiaModelConfig[] {
@@ -497,7 +501,8 @@ export function loadConfig(
   const geminiApiKeys = readGeminiApiKeys(env, geminiApiDefaultTier, geminiApiQuotaGroupMode);
   const geminiApiEnabled = readBoolean(env, geminiApiKeys.length > 0, 'GEMROUTER_GEMINI_API_ENABLED');
   const decisionModels = geminiApiEnabled ? [GEMINI_DECISION_MODEL] : [];
-  const modelIds = buildPublicModelIds([...directModels, ...decisionModels, ...(codex.enabled ? codex.models : [])]);
+  const embeddingModels = geminiApiEnabled ? freeTierEmbeddingModelIds : [];
+  const modelIds = buildPublicModelIds([...directModels, ...embeddingModels, ...decisionModels, ...(codex.enabled ? codex.models : [])]);
 
   return {
     codex,
@@ -556,7 +561,7 @@ export function loadConfig(
           'BAIRBI_BOOTSTRAP_ALLOWED_MODELS',
           'BARIBI_BOOTSTRAP_ALLOWED_MODELS',
         ),
-        [...freeTierTextModelIds, ...nvidiaModelIds, ...decisionModels],
+        [...freeTierTextModelIds, ...embeddingModels, ...nvidiaModelIds, ...decisionModels],
         modelIds,
       ),
       sessionNamespace: pick(

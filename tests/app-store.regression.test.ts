@@ -189,7 +189,7 @@ describe('app store Codex account policy', () => {
   it('rejects invalid create policies without adding an app', () => {
     const { store } = makeStore();
     type Input = Parameters<AppStore['create']>[0];
-    for (const invalid of ['account-3', 'ACCOUNT-2', '', false]) {
+    for (const invalid of ['account-4', 'ACCOUNT-2', '', false]) {
       assert.throws(() => store.create({ ...appInput, codexAccountId: invalid as Input['codexAccountId'] }), /Invalid Codex account/);
     }
     for (const invalid of ['false', 0, {}]) {
@@ -206,7 +206,7 @@ describe('app store Codex account policy', () => {
     const nullInherited = store.create({ ...appInput, name: 'null-inherited' }).record;
     const baseline = readFileSync(filePath, 'utf8');
 
-    for (const invalid of ['account-3', '', false, 0, {}, []]) {
+    for (const invalid of ['account-4', '', false, 0, {}, []]) {
       const persisted = JSON.parse(baseline) as { apps: Array<Record<string, unknown>> };
       persisted.apps.find((app) => app.id === malformed.id)!.codexAccountId = invalid;
       persisted.apps.find((app) => app.id === nullInherited.id)!.codexAccountId = null;
@@ -232,7 +232,7 @@ describe('app store Codex account policy', () => {
     const records = structuredClone(store.list());
     type Input = Parameters<AppStore['update']>[1];
 
-    for (const invalid of ['account-3', 'ACCOUNT-2', '', false]) {
+    for (const invalid of ['account-4', 'ACCOUNT-2', '', false]) {
       assert.throws(() => store.update(app.id, {
         name: 'must-not-change', codexAccountId: invalid as Input['codexAccountId'],
       }), /Invalid Codex account/);

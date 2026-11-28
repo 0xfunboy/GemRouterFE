@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isCodexRequest, isCodexReasoningEffort } from '../codex/models.js';
 
 export type AppModelAccess = 'all' | 'custom';
-export type AppCodexAccountId = 'account-1' | 'account-2';
+export type AppCodexAccountId = 'account-1' | 'account-2' | 'account-3';
 
 export interface ApiAppRecord {
   id: string;
@@ -79,7 +79,7 @@ function sameStrings(left: string[], right: string[]): boolean {
 }
 
 function isCodexAccountId(value: unknown): value is AppCodexAccountId {
-  return value === 'account-1' || value === 'account-2';
+  return value === 'account-1' || value === 'account-2' || value === 'account-3';
 }
 
 function validateCodexAccountPolicy(input: Pick<CreateAppInput, 'codexAccountId' | 'codexAccountFallbackEnabled'>): void {
