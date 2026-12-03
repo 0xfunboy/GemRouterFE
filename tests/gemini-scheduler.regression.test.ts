@@ -116,7 +116,7 @@ describe('Gemini request scheduler', () => {
     error: { code: 429, status: 'RESOURCE_EXHAUSTED', message },
   }, { status: 429 });
 
-  it('reaches an allowed recently serving fallback on POLTrack without spending three tries on the primary', async (t) => {
+  it('keeps configured POLTrack fallback order after a lower-priority success and tries each model once', async (t) => {
     const client = createGeminiApiClient(makeConfig({ limits: trackLimits }));
     const winner = 'gemini-3-flash-preview';
     const calls: string[] = [];
@@ -128,7 +128,7 @@ describe('Gemini request scheduler', () => {
     await client.chat(trackPrompt, { model: winner, allowedModelIds: [winner] });
     calls.length = 0;
     const result = await client.chat(trackPrompt, { model: trackPrimary, sessionKey: trackSession, allowedModelIds: trackModels });
-    assert.deepEqual(calls, [trackPrimary, winner]);
+    assert.deepEqual(calls, trackModels.slice(0, trackModels.indexOf(winner) + 1));
     assert.equal(result.backendModel, winner);
     assert.equal(result.fallbackAttempts?.[0].statusCode, 429);
   });
@@ -136,7 +136,7 @@ describe('Gemini request scheduler', () => {
   it('keeps Hydrogen first and Robotics last among authorized POLTrack fallbacks, even after a Robotics success', async (t) => {
     const hydrogen = 'gemini-4-hydrogen', robotics = 'gemini-robotics-er-2-preview', general = 'gemini-3.1-flash-lite';
     const models = [robotics, trackPrimary, general, hydrogen];
-    const client = createGeminiApiClient(makeConfig({ keyCount: 1, limits: Object.fromEntries(
+    const client = createGeminiApiClient(makeConfig({ keyCount: 1, fallbackModelIds: [hydrogen, trackPrimary, general, robotics], limits: Object.fromEntries(
       models.map((model) => [model, { rpm: 20, tpm: 25_000, rpd: 100 }])) }));
     const calls: string[] = [];
     t.mock.method(globalThis, 'fetch', async (url: URL) => {
@@ -341,75 +341,21 @@ describe('Gemini request scheduler', () => {
     assert.equal((older.generationConfig as Record<string, unknown>).temperature, 0.4);
   });
 
-  it('plans exact -> closest downgrade and rejects candidates from other providers', () => {
-    const allowed = [
-      'nvidia-auto',
-      'qwen/qwen3.5-397b-a17b',
-      'gemini-3.8-flash',
-      'gemini-3.7-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash',
-      'gemini-2.5-flash',
-      'gemini-3.1-flash-lite',
-      'gemma-4-31b-it',
-      'gemma-4-26b-a4b-it',
-    ];
-    assert.deepEqual(
-      buildGeminiModelAttemptPlan({
-        requestedModelId: 'gemini-3.8-flash',
-        allowedModelIds: allowed,
-        preferredFallbackModelIds: allowed,
-      }).slice(0, 3),
-      ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
-    );
-    assert.deepEqual(
-      buildGeminiModelAttemptPlan({
-        requestedModelId: 'gemini-3.7-flash',
-        allowedModelIds: allowed,
-        preferredFallbackModelIds: allowed,
-      }).slice(0, 3),
-      ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'],
-    );
-    assert.deepEqual(
-      buildGeminiModelAttemptPlan({
-        requestedModelId: 'gemma-4-31b-it',
-        allowedModelIds: allowed,
-        preferredFallbackModelIds: allowed,
-      }).slice(0, 3),
-      ['gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-2.5-flash'],
-    );
-    assert.deepEqual(
-      buildGeminiModelAttemptPlan({
-        requestedModelId: 'gemini-3.6-flash',
-        allowedModelIds: allowed,
-        preferredFallbackModelIds: [...allowed].reverse(),
-      }).slice(0, 4),
-      ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemma-4-31b-it'],
-    );
-    assert.equal(
-      buildGeminiModelAttemptPlan({
-        requestedModelId: 'gemini-3.6-flash',
-        allowedModelIds: allowed,
-      }).some((model) => model.includes('/') || model.startsWith('nvidia-')),
-      false,
-    );
-  });
-
-  it('keeps the explicit model first, Hydrogen first among eligible fallbacks and Robotics last', () => {
-    const robotics = 'gemini-robotics-er-2-preview', hydrogen = 'gemini-4-hydrogen', lite = 'gemini-3.5-flash-lite';
-    for (const order of [DEFAULT_DIRECT_MODEL_IDS, DEFAULT_FREE_TIER_TEXT_MODEL_IDS, DEFAULT_TEXT_FALLBACK_MODEL_IDS]) {
-      assert.equal(order[0], hydrogen);
-      assert.equal(order.at(-1), robotics);
-    }
-    const ids = [robotics, lite, trackPrimary, hydrogen];
-    const plan = (requestedModelId: string, allowedModelIds = ids) => buildGeminiModelAttemptPlan({
-      requestedModelId, allowedModelIds, preferredFallbackModelIds: ids,
-    });
-    assert.deepEqual(plan(trackPrimary), [trackPrimary, hydrogen, lite, robotics]);
-    assert.deepEqual(plan(hydrogen), [hydrogen, trackPrimary, lite, robotics]);
-    assert.deepEqual(plan(trackPrimary, ids.filter((id) => id !== hydrogen)), [trackPrimary, lite, robotics]);
-    assert.deepEqual(plan(lite, [lite]), [lite]);
-    assert.deepEqual(plan(robotics).slice(0, 2), [robotics, hydrogen]);
+  it('uses the entire configured order for every allowed subset, independent of grant order or model family', () => {
+    const order = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash',
+      'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite',
+      'gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-robotics-er-2-preview'];
+    for (const defaults of [DEFAULT_DIRECT_MODEL_IDS, DEFAULT_FREE_TIER_TEXT_MODEL_IDS, DEFAULT_TEXT_FALLBACK_MODEL_IDS])
+      assert.deepEqual(defaults, order);
+    const allowed = ['nvidia-auto', 'gemini-embedding-2', 'gemini-decision-1', 'gemini-2.5-flash', ...order.toReversed()];
+    for (const requestedModelId of order)
+      assert.deepEqual(buildGeminiModelAttemptPlan({ requestedModelId, allowedModelIds: allowed }),
+        [requestedModelId, ...order.filter(id => id !== requestedModelId)]);
+    const [hydrogen, flash] = order, lite = order[6], gemma = order[8], robotics = order[10];
+    assert.deepEqual(buildGeminiModelAttemptPlan({ requestedModelId: flash, allowedModelIds: [lite, flash, gemma],
+      preferredFallbackModelIds: [hydrogen, flash, gemma, lite, robotics] }), [flash, gemma, lite]);
+    assert.deepEqual(buildGeminiModelAttemptPlan({ requestedModelId: flash, allowedModelIds: allowed,
+      preferredFallbackModelIds: [lite, 'nvidia-auto', 'gemini-embedding-2', 'gemini-decision-1', lite, 'gemini-2.5-flash', flash] }), [flash, lite]);
   });
 
   it('respects both strict models and the per-request allowlist', () => {
@@ -468,7 +414,7 @@ describe('Gemini request scheduler', () => {
     assert.ok(estimateGeminiAdmissionTokens([{ role: 'user', content: 'x'.repeat(60_000) }]) > 16_000);
   });
 
-  it('does not sweep accounts after a 5xx; it moves to the closest fallback', async () => {
+  it('does not sweep accounts after a 5xx; it moves to the next configured fallback', async () => {
     const config = makeConfig();
     const client = createGeminiApiClient(config);
     const calls: string[] = [];

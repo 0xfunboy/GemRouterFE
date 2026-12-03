@@ -120,6 +120,7 @@ describe('quota ledger: generic 429 strike ladder', () => {
     assert.equal(stateOf(ledger, 'gemma-4-31b-it')?.rateLimitStrikes, 3);
 
     ageLast429(ledger, 'gemma-4-31b-it', 11); // older than the 10 min decay window
+    stateOf(ledger, 'gemma-4-31b-it').cooldownUntil = new Date(Date.now() - 60_000).toISOString();
     strike(ledger, 'gemma-4-31b-it', 'r4');
 
     const after429 = stateOf(ledger, 'gemma-4-31b-it');
@@ -141,7 +142,10 @@ describe('quota ledger: generic 429 strike ladder', () => {
     const ledger = makeLedger();
     strike(ledger, 'gemma-4-31b-it', 'r1');
     strike(ledger, 'gemma-4-31b-it', 'r2');
-    ledger.markSuccess({ quotaGroup: 'group1', keyId: 'account1', model: 'gemma-4-31b-it', requestId: 'r3' });
+    const reservation = { quotaGroup: 'group1', keyId: 'account1', model: 'gemma-4-31b-it', requestId: 'r3', estimatedTokens: 1 };
+    ageLast429(ledger, reservation.model, 1);
+    ledger.reserve(reservation);
+    ledger.markSuccess(reservation);
     const state = stateOf(ledger, 'gemma-4-31b-it');
     assert.equal(state?.rateLimitStrikes, 0);
     assert.ok(!state?.cooldownUntil, 'a success releases the 429 backoff');
@@ -307,37 +311,25 @@ describe('quota ledger: reservation lifecycle', () => {
     assert.equal(ledger.snapshot().quotaGroups[0]?.models[0]?.tpm.used, 1_234);
   });
 
-  it('a success clears every stale cooldown for the same quota group and model', () => {
+  it('preserves a daily hold at exactly 50% local usage when overlapping responses arrive', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-07-28T15:00:00Z') });
     const ledger = makeLedger({ [model]: { rpm: 15, tpm: null, rpd: 2 } });
-    const reservation = {
-      quotaGroup: 'group1',
-      keyId: 'account1',
-      model,
-      estimatedTokens: 500,
-      requestId: 'daily-failure',
-    };
-    ledger.reserve(reservation);
-    ledger.markDispatched(reservation);
-    ledger.markFailure({
-      ...reservation,
-      code: 'gemini_api_rate_limited',
-      status: 429,
-      rateLimited: true,
-      rateLimitScope: 'day',
-    });
-    assert.equal(stateOf(ledger, model).cooldownSource, 'pacific-reset');
-
-    ledger.markSuccess({
-      quotaGroup: 'group1',
-      keyId: 'account1',
-      model,
-      requestId: 'concurrent-success',
-      promptTokens: 100,
-    });
-    const state = stateOf(ledger, model);
-    assert.equal(state.cooldownUntil, undefined);
-    assert.equal(state.cooldownSource, undefined);
-    assert.equal(state.dailyDepleted, false);
+    const first = { quotaGroup: 'group1', keyId: 'account1', model, estimatedTokens: 1, requestId: 'slow-success' };
+    const refusal = { ...first, requestId: 'daily-429' };
+    ledger.reserve(first);
+    ledger.markDispatched(first);
+    ledger.reserve(refusal);
+    ledger.markDispatched(refusal);
+    ledger.markFailure({ ...refusal, code: 'gemini_api_rate_limited', status: 429, rateLimited: true, rateLimitScope: 'day' });
+    // The failed reservation does not count: one of two daily requests is used.
+    const expected = ledger.getAvailability('group1', model, 1);
+    assert.equal(expected.cooldownSource, 'pacific-reset');
+    assert.equal(expected.rpdRemaining, 1);
+    ledger.markSuccess(first);
+    assert.equal(ledger.getAvailability('group1', model, 1).cooldownUntil, expected.cooldownUntil);
+    ledger.markFailure({ ...first, requestId: 'other', code: 'gemini_api_high_demand', status: 503, highDemand: true });
+    assert.equal(ledger.getAvailability('group1', model, 1).cooldownSource, 'pacific-reset');
+    assert.equal(ledger.getAvailability('group1', model, 1).cooldownUntil, expected.cooldownUntil);
   });
 
   it('self-heals the legacy success-after-429 state persisted with a Pacific cooldown', () => {

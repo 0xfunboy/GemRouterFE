@@ -197,7 +197,7 @@ export function normalizeModelId(input: string | undefined): string {
   return normalizePublicModelId(input ?? DEFAULT_DIRECT_MODEL_IDS[0]);
 }
 
-export function parseChatCompletionsRequest(body: ChatCompletionsRequest): {
+export function parseChatCompletionsRequest(body: ChatCompletionsRequest, defaultModel?: string): {
   model: string;
   messages: LLMMessage[];
   stream: boolean;
@@ -242,7 +242,7 @@ export function parseChatCompletionsRequest(body: ChatCompletionsRequest): {
       : undefined;
 
   return {
-    model: normalizeModelId(body.model),
+    model: normalizeModelId(body.model ?? defaultModel),
     messages: prependSystemInstruction(messages, buildResponseFormatInstruction(body.response_format)),
     stream: body.stream === true,
     includeUsageChunk: body.stream_options?.include_usage === true,
@@ -257,7 +257,7 @@ export function parseChatCompletionsRequest(body: ChatCompletionsRequest): {
   };
 }
 
-export function parseResponsesRequest(body: ResponsesRequest): {
+export function parseResponsesRequest(body: ResponsesRequest, defaultModel?: string): {
   model: string;
   messages: LLMMessage[];
   stream: boolean;
@@ -312,7 +312,7 @@ export function parseResponsesRequest(body: ResponsesRequest): {
       : undefined;
 
   return {
-    model: normalizeModelId(body.model),
+    model: normalizeModelId(body.model ?? defaultModel),
     messages: prependSystemInstruction(messages, buildResponseFormatInstruction(body.text?.format)),
     stream: body.stream === true,
     user: typeof body.user === 'string' ? body.user.trim() : undefined,

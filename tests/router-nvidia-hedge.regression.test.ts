@@ -60,6 +60,8 @@ describe('router: delayed cross-backend NVIDIA hedge', () => {
           calls.push('gemini-3.8-flash');
           if (exhausted) throw new LLMProviderError('gemini_api_rate_limited', 'gemini-api', 'Quota exhausted', {
             statusCode: 429, fallbackEligible: true,
+            fallbackAttempts: [{ model: hydrogen, statusCode: 503, reason: 'high_demand' },
+              { model: 'gemini-3.8-flash', statusCode: 429, reason: 'rate_limited' }],
           });
           return response('gemini-api', 'Flash');
         }),
@@ -78,6 +80,7 @@ describe('router: delayed cross-backend NVIDIA hedge', () => {
       exhausted = true;
       const result = await run(options);
       assert.equal(result.fallbackReason, 'gemini_api_rate_limited');
+      assert.deepEqual(result.fallbackAttempts?.map(a => [a.model, a.statusCode]), [[hydrogen, 503], ['gemini-3.8-flash', 429]]);
       assert.deepEqual(calls.splice(0), [hydrogen, 'gemini-3.8-flash', 'nvidia-auto']);
       await assert.rejects(run({ ...options, allowedModelIds: [hydrogen, 'gemini-3.8-flash'] }), /Quota exhausted/);
       assert.deepEqual(calls.splice(0), [hydrogen, 'gemini-3.8-flash']);

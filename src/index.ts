@@ -1930,7 +1930,7 @@ async function handleChatCompletionsRequest(
 
   let parsed: ReturnType<typeof parseChatCompletionsRequest>;
   try {
-    parsed = parseChatCompletionsRequest(request.body ?? {});
+    parsed = parseChatCompletionsRequest(request.body ?? {}, config.freeTierPolicy.fallbackModelIds[0]);
   } catch (error) {
     // Validation precedes the inference try/finally: release before any early return.
     access.release();
@@ -2201,7 +2201,7 @@ async function handleResponsesRequest(
 
   let parsed: ReturnType<typeof parseResponsesRequest>;
   try {
-    parsed = parseResponsesRequest(request.body ?? {});
+    parsed = parseResponsesRequest(request.body ?? {}, config.freeTierPolicy.fallbackModelIds[0]);
   } catch (error) {
     access.release(); // Validation has not entered the inference try/finally yet.
     const message = error instanceof Error ? error.message : String(error);
@@ -2678,7 +2678,7 @@ async function handleOllamaChatRequest(
 
   let parsed: ReturnType<typeof parseOllamaChatRequest>;
   try {
-    parsed = parseOllamaChatRequest(request.body ?? {});
+    parsed = parseOllamaChatRequest(request.body ?? {}, config.freeTierPolicy.fallbackModelIds[0]);
   } catch (error) {
     access.release(); // Validation has not entered the inference try/finally yet.
     const message = error instanceof Error ? error.message : String(error);
@@ -2895,7 +2895,7 @@ async function handleOllamaGenerateRequest(
 
   let parsed: ReturnType<typeof parseOllamaGenerateRequest>;
   try {
-    parsed = parseOllamaGenerateRequest(request.body ?? {});
+    parsed = parseOllamaGenerateRequest(request.body ?? {}, config.freeTierPolicy.fallbackModelIds[0]);
   } catch (error) {
     access.release(); // Validation has not entered the inference try/finally yet.
     const message = error instanceof Error ? error.message : String(error);
@@ -3793,7 +3793,7 @@ app.post<{
     });
   }
 
-  const model = normalizeModelId(body.model);
+  const model = normalizeModelId(body.model ?? config.freeTierPolicy.fallbackModelIds[0]);
   let resolvedModel: ReturnType<typeof resolveTextModelForApp>;
   try { resolvedModel = resolveTextModelForApp(selectedApp, model); }
   catch (error) { const http = mapLlmErrorToHttp(error); return sendError(reply, http.statusCode, { message: http.message, type: http.type, code: http.code }); }

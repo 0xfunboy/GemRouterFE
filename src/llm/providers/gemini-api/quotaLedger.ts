@@ -345,7 +345,7 @@ export class GeminiApiQuotaLedger {
       const contradictoryLegacyState = model.dailyDepleted !== true;
       if (
         contradictoryLegacyState ||
-        (rpd.remaining !== null && rpdLimit !== null && rpd.remaining >= rpdLimit * (1 - DAY_SCOPE_TRUST_FRACTION))
+        (rpd.remaining !== null && rpdLimit !== null && rpd.remaining > rpdLimit * (1 - DAY_SCOPE_TRUST_FRACTION))
       ) {
         delete model.cooldownUntil;
         delete model.cooldownSource;
@@ -489,15 +489,18 @@ export class GeminiApiQuotaLedger {
   }): void {
     const ledger = this.getModelLedger(input.quotaGroup, input.model);
     const now = nowIso();
-    for (const event of ledger.rpm.events) {
-      if (event.requestId === input.requestId) event.reservationState = 'completed';
-    }
-    for (const event of ledger.rpd.events) {
-      if (event.requestId === input.requestId) event.reservationState = 'completed';
+    let reservedAt: number | undefined;
+    for (const counter of [ledger.rpm, ledger.rpd]) {
+      for (const event of counter.events) {
+        if (event.requestId !== input.requestId) continue;
+        reservedAt = event.ts;
+        event.reservationState = 'completed';
+      }
     }
     for (const event of ledger.tpm.events) {
       if (event.requestId !== input.requestId) continue;
       event.reservationState = 'completed';
+      reservedAt = event.ts;
       // Gemini TPM is based on input tokens. Replace the admission estimate with the
       // authoritative prompt-token count, never total input+output usage.
       if (typeof input.promptTokens === 'number' && Number.isFinite(input.promptTokens) && input.promptTokens >= 0) {
@@ -505,13 +508,17 @@ export class GeminiApiQuotaLedger {
       }
     }
     ledger.lastSuccessAt = now;
-    // A successful response from this exact quota-group+model proves that any older
-    // quota/high-demand park is stale. The live RPM/TPM/RPD counters still gate the next
-    // request, so releasing the cooldown cannot bypass locally known capacity.
-    ledger.rateLimitStrikes = 0;
-    ledger.dailyDepleted = false;
-    delete ledger.cooldownUntil;
-    delete ledger.cooldownSource;
+    // An older request may complete after a newer request hits a 429. Its success
+    // proves nothing about admission after the rate limit was signalled.
+    const holdActive = ledger.cooldownUntil && Date.parse(ledger.cooldownUntil) > Date.parse(now);
+    const overlaps429 = holdActive && ledger.cooldownSource !== 'high-demand' && ledger.last429At
+      && (reservedAt === undefined || reservedAt <= Date.parse(ledger.last429At));
+    if (!overlaps429) {
+      ledger.rateLimitStrikes = 0;
+      ledger.dailyDepleted = false;
+      delete ledger.cooldownUntil;
+      delete ledger.cooldownSource;
+    }
     if (input.upstreamHeaders && Object.keys(input.upstreamHeaders).length > 0) {
       ledger.upstreamHeadersRaw = input.upstreamHeaders;
       ledger.upstreamHeadersAt = now;
@@ -555,6 +562,7 @@ export class GeminiApiQuotaLedger {
     // Google returned 503 "overloaded/unavailable" for this model. It is not a quota
     // problem and never executed, so apply a short cooldown to stop hammering the same
     // model on every request and let the fallback chain move on quickly.
+    const priorHold = { until: ledger.cooldownUntil, source: ledger.cooldownSource, daily: ledger.dailyDepleted };
     if (input.highDemand && !input.rateLimited) {
       ledger.cooldownUntil = new Date(now + HIGH_DEMAND_COOLDOWN_MS).toISOString();
       ledger.cooldownSource = 'high-demand';
@@ -567,6 +575,11 @@ export class GeminiApiQuotaLedger {
       // *previous* strike to decide whether the ladder has gone stale.
       const previous429Ms = ledger.last429At ? Date.parse(ledger.last429At) : Number.NaN;
       ledger.last429At = nowString;
+      if (!this.config.countFailed429AsUsage) {
+        for (const counter of [ledger.rpm, ledger.tpm, ledger.rpd]) {
+          counter.events = counter.events.filter((event) => event.requestId !== input.requestId);
+        }
+      }
       if (typeof input.retryAfterMs === 'number' && input.retryAfterMs > 0 && input.rateLimitScope !== 'day') {
         // Any 429 parks this model+account for at least one RPM window, even if
         // Google returns a shorter Retry-After. This prevents immediate re-hits.
@@ -610,11 +623,13 @@ export class GeminiApiQuotaLedger {
         ledger.cooldownSource = '429-backoff';
         ledger.dailyDepleted = false;
       }
-      if (!this.config.countFailed429AsUsage) {
-        for (const counter of [ledger.rpm, ledger.tpm, ledger.rpd]) {
-          counter.events = counter.events.filter((event) => event.requestId !== input.requestId);
-        }
-      }
+    }
+    // Concurrent responses can impose different cooldowns; never shorten an existing
+    // provider hold because another request reports a shorter retry or overload.
+    if (priorHold.until && ledger.cooldownUntil && Date.parse(priorHold.until) > Date.parse(ledger.cooldownUntil)) {
+      ledger.cooldownUntil = priorHold.until;
+      ledger.cooldownSource = priorHold.source;
+      ledger.dailyDepleted = priorHold.daily;
     }
     const key = this.getKeyLedger(input.keyId);
     key.lastFailureAt = nowString;

@@ -65,9 +65,11 @@ function annotateResponse(
   backend: LLMBackendId,
   fallbackFrom?: LLMBackendId,
   fallbackReason?: string,
+  previousAttempts?: LLMFallbackAttempt[],
 ): LLMResponse {
   return {
     ...response,
+    ...(previousAttempts?.length ? { fallbackAttempts: [...previousAttempts, ...(response.fallbackAttempts ?? [])] } : {}),
     provider: response.provider || backend,
     backend,
     fallbackFrom: fallbackFrom ?? response.fallbackFrom,
@@ -453,6 +455,7 @@ export function createLlmRouter(
           resolved.backend,
           resolved.backend === 'nvidia' ? 'gemini-api' : undefined,
           resolved.backend === 'nvidia' ? 'nvidia_hedge_won' : undefined,
+          !first.ok && first.backend === 'gemini-api' ? first.error.options.fallbackAttempts : undefined,
         );
         state.lastBackendUsed = response.backend ?? resolved.backend;
         state.lastFallbackFrom = response.fallbackFrom ?? null;
@@ -500,7 +503,7 @@ export function createLlmRouter(
           });
         }
         const rawResponse = await client.chat(messages, optsForBackend(backend, opts));
-        const response = annotateResponse(rawResponse, backend, lastError?.backend, lastError?.code);
+        const response = annotateResponse(rawResponse, backend, lastError?.backend, lastError?.code, lastError?.options.fallbackAttempts);
         state.lastBackendUsed = response.backend ?? backend;
         state.lastFallbackFrom = response.fallbackFrom ?? null;
         state.lastFallbackReason = response.fallbackReason ?? null;
@@ -686,6 +689,7 @@ export function createLlmRouter(
             'nvidia',
             'gemini-api',
             'nvidia_hedge_won',
+            !first.ok && first.backend === 'gemini-api' ? first.error.options.fallbackAttempts : undefined,
           );
           yield { content: response.content };
           state.lastBackendUsed = 'nvidia';
@@ -794,6 +798,7 @@ export function createLlmRouter(
             backend,
             lastError?.backend,
             lastError?.code,
+            lastError?.options.fallbackAttempts,
           );
           state.lastBackendUsed = response.backend ?? backend;
           state.lastFallbackFrom = response.fallbackFrom ?? null;

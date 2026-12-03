@@ -456,7 +456,7 @@ function shouldRetryWithAnotherKey(error: GeminiApiProviderError): boolean {
       return true;
     // Timeouts and 5xx responses describe the model/provider path, not a bad API key.
     // Sweeping ten accounts repeats the same slow/failing request and consumes the whole
-    // request deadline. Move to the closest fallback model after the first such failure.
+    // request deadline. Move to the next eligible fallback model after the first such failure.
     case 'gemini_api_upstream_error':
     case 'gemini_api_timeout':
     case 'gemini_api_high_demand':
@@ -580,7 +580,7 @@ function isTextFallbackModelCandidate(
 ): boolean {
   if (!String(modelId).trim()) return false;
   if (!/^(?:gemini|gemma)-/i.test(normalizeGeminiApiModel(modelId))) return false;
-  if (normalizeGeminiApiModel(modelId) === GEMINI_DECISION_MODEL) return false;
+  if (isRetiredGeminiModelId(modelId) || normalizeGeminiApiModel(modelId) === GEMINI_DECISION_MODEL) return false;
   if (isGeminiImageGenerationModelId(modelId)) return false;
   if (isGeminiLiveModelId(modelId)) return false;
   if (isGeminiEmbeddingModelId(modelId)) return false;
@@ -592,105 +592,6 @@ function isTextFallbackModelCandidate(
     return methods.has('generateContent');
   }
   return true;
-}
-
-function parseModelVersion(modelId: string): number {
-  const match = normalizeGeminiApiModel(modelId).match(/^(?:gemini|gemma)-(\d+(?:\.\d+)?)/i);
-  if (!match) return 0;
-  const value = Number(match[1]);
-  return Number.isFinite(value) ? value : 0;
-}
-
-function classifyTextModel(modelId: string): {
-  normalized: string;
-  family: string;
-  version: number;
-  isPro: boolean;
-  isFlash: boolean;
-  isLite: boolean;
-  isPreview: boolean;
-} {
-  const normalized = normalizeGeminiApiModel(modelId);
-  return {
-    normalized,
-    family: normalized.startsWith('gemma-') ? 'gemma' : 'gemini',
-    version: parseModelVersion(normalized),
-    isPro: /(^|-)pro(?:-|$)/i.test(normalized),
-    isFlash: /flash/i.test(normalized),
-    isLite: /lite/i.test(normalized),
-    isPreview: /preview/i.test(normalized),
-  };
-}
-
-const TEXT_MODEL_CAPABILITY_RANK: Record<string, number> = {
-  'gemini-4-hydrogen': 440,
-  'gemini-3.8-flash': 420,
-  'gemini-3.7-flash': 400,
-  'gemini-3.6-flash': 380,
-  'gemini-3.5-flash': 360,
-  'gemini-3-flash': 340,
-  'gemini-3-flash-preview': 340,
-  'gemma-4-31b-it': 320,
-  'gemini-2.5-flash': 310,
-  'gemma-4-26b-a4b-it': 285,
-  'gemini-3.5-flash-lite': 275,
-  'gemini-3.1-flash-lite': 255,
-  'gemini-3.1-flash-lite-preview': 255,
-  'gemini-2.5-flash-lite': 230,
-  'gemini-2.0-flash': 220,
-  'gemini-2.0-flash-lite': 200,
-};
-
-function textModelCapabilityRank(modelId: string): number {
-  const model = classifyTextModel(modelId);
-  const explicit = TEXT_MODEL_CAPABILITY_RANK[model.normalized];
-  if (explicit !== undefined) return explicit;
-  if (model.isPro) return 450 + model.version * 10;
-  if (model.isFlash && !model.isLite) return 260 + model.version * 20;
-  if (model.isFlash && model.isLite) return 210 + model.version * 15;
-  const parameterMatch = model.normalized.match(/-(\d+)b(?:-|$)/i);
-  const parameterBillions = Number(parameterMatch?.[1] ?? 0);
-  if (model.family === 'gemma' && parameterBillions > 0) return 190 + parameterBillions * 4;
-  return 180 + model.version * 10;
-}
-
-// Applies only to fallback candidates. The exact model is always handled separately.
-function textFallbackTier(modelId: string): number {
-  if (modelId === 'gemini-4-hydrogen') return -1;
-  if (modelId === 'gemini-robotics-er-2-preview') return 1;
-  return 0;
-}
-
-function compareTextFallbacks(
-  requestedModelId: string,
-  leftModelId: string,
-  rightModelId: string,
-  preferredOrder: Map<string, number>,
-): number {
-  const tier = textFallbackTier(leftModelId) - textFallbackTier(rightModelId);
-  if (tier !== 0) return tier;
-  const requested = classifyTextModel(requestedModelId);
-  const requestedRank = textModelCapabilityRank(requested.normalized);
-  const score = (candidateModelId: string): [number, number, number] => {
-    const candidate = classifyTextModel(candidateModelId);
-    const candidateRank = textModelCapabilityRank(candidate.normalized);
-    // Exhaust equal/lower-capability models first. A slightly stronger model remains a
-    // last-resort candidate, but never jumps ahead of the requested model's downgrade path.
-    const upgradeBucket = candidateRank > requestedRank ? 1 : 0;
-    let distance = Math.abs(requestedRank - candidateRank);
-    if (candidate.family !== requested.family) distance += 50;
-    if (candidate.isLite !== requested.isLite) distance += 15;
-    if (candidate.isPro !== requested.isPro) distance += 10;
-    if (candidate.isPreview && !requested.isPreview) distance += 4;
-    return [
-      upgradeBucket,
-      distance,
-      preferredOrder.get(candidate.normalized) ?? Number.MAX_SAFE_INTEGER,
-    ];
-  };
-  const left = score(leftModelId);
-  const right = score(rightModelId);
-  return left[0] - right[0] || left[1] - right[1] || left[2] - right[2] || leftModelId.localeCompare(rightModelId);
 }
 
 export function buildGeminiModelAttemptPlan(input: {
@@ -728,17 +629,13 @@ export function buildGeminiModelAttemptPlan(input: {
         : [],
     ]),
   );
-  const preferredOrder = new Map(
-    (input.preferredFallbackModelIds ?? [])
-      .map((modelId) => normalizeGeminiApiModel(modelId))
-      .map((modelId, index) => [modelId, index]),
-  );
-  const ranked = (input.allowedModelIds ?? [])
-    .map((modelId) => normalizeGeminiApiModel(modelId))
-    .filter((modelId) => modelId && modelId !== requested)
-    .filter((modelId) => isTextFallbackModelCandidate(modelId, discoveredMethodsById.get(modelId)))
-    .sort((left, right) => compareTextFallbacks(requested, left, right, preferredOrder));
-  return [...new Set([...(exactAllowed ? [requested] : []), ...ranked])];
+  // The operator's ordered list is authoritative. Neither grant order, family nor
+  // past successes change it. Per-account admission is evaluated on each attempt.
+  const fallbacks = (input.preferredFallbackModelIds ?? DEFAULT_DIRECT_MODEL_IDS)
+    .map(normalizeGeminiApiModel)
+    .filter((modelId) => modelId !== requested && allowed.has(modelId))
+    .filter((modelId) => isTextFallbackModelCandidate(modelId, discoveredMethodsById.get(modelId)));
+  return [...new Set([...(exactAllowed ? [requested] : []), ...fallbacks])];
 }
 
 function shouldRetryWithFallbackModel(
@@ -1041,23 +938,6 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
     });
     const trackFallbacks = requestedModel === 'gemini-3.8-flash' && modelAttempts[0] === requestedModel &&
       modelAttempts.length > 1 && /^eliza-polar:gemrouter:polar-track:[0-9a-f]{64}$/.test(opts?.sessionKey ?? '');
-    if (trackFallbacks) {
-      // Keep the requested model first. Spend the remaining calls on permitted models
-      // that have served traffic recently and still have an eligible quota group.
-      const recent = new Set<string>();
-      const cutoff = started - config.rpdWindowMs;
-      for (const group of ledger.snapshot().quotaGroups) {
-        for (const entry of group.models) {
-          if (!entry.lastSuccessAt || Date.parse(entry.lastSuccessAt) < cutoff || !modelAttempts.includes(entry.model)) continue;
-          const hasKey = config.keys.some((key) => key.enabled && key.quotaGroup === group.id &&
-            keyAllowsModel(key, entry.model) && accountCatalog.allows(key.id, entry.model));
-          if (hasKey && ledger.getAvailability(group.id, entry.model, estimatedTokens).available) recent.add(entry.model);
-        }
-      }
-      const ranked = modelAttempts.slice(1).sort((left, right) =>
-        textFallbackTier(left) - textFallbackTier(right) || Number(recent.has(right)) - Number(recent.has(left)));
-      modelAttempts.splice(1, ranked.length, ...ranked);
-    }
     if (modelAttempts.length === 0) {
       throw new GeminiApiProviderError(
         'gemini_api_no_key_for_model',
@@ -1081,7 +961,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       // Spend account rotation on the exact requested model. Once the request has
       // entered the downgrade ladder, breadth is more valuable than retrying several
       // projects on every candidate: one failed account is enough to move to the next
-      // closest model while preserving the six-call request budget for high-RPD Lite.
+      // eligible model while preserving the six-call request budget for high-RPD Lite.
       const modelFanoutLimit = modelIndex === 0 && !trackFallbacks
         ? GEMINI_MAX_KEY_FANOUT_PER_MODEL
         : 1;

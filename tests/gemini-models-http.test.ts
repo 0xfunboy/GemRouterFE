@@ -110,9 +110,15 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
     return result.headers.get('x-gemrouter-backend-model');
   };
   assert.equal(await answer(all), hydrogen);
+  // An admin reorder changes the first omitted-model attempt immediately; explicit grants survive.
+  assert.equal((await call('/admin/provider/models-config', admin, { textModels: [flash, hydrogen] })).status, 200);
+  assert.equal(await answer(all), flash);
+  const pinned = await call('/v1/chat/completions', all, { ...chat, model: hydrogen });
+  assert.equal(pinned.headers.get('x-gemrouter-backend-model'), hydrogen);
+  assert.equal((await call('/admin/provider/models-config', admin, { textModels: [hydrogen, flash] })).status, 200);
   busy = true;
   assert.equal(await answer(all), flash);
   assert.equal(await answer(restricted), flash);
   const generate = (id: string) => '/v1beta/models/' + id + ':generateContent';
-  assert.deepEqual(calls, ['/v1beta/decisions', '/v1beta/decisions', generate(hydrogen), generate(hydrogen), generate(flash), generate(flash)]);
+  assert.deepEqual(calls, ['/v1beta/decisions', '/v1beta/decisions', generate(hydrogen), generate(flash), generate(hydrogen), generate(hydrogen), generate(flash), generate(flash)]);
 });

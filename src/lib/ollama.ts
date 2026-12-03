@@ -117,7 +117,7 @@ function parseMessageArray(messages: unknown): LLMMessage[] {
   });
 }
 
-export function parseOllamaChatRequest(body: OllamaChatRequest): ParsedOllamaRequest {
+export function parseOllamaChatRequest(body: OllamaChatRequest, defaultModel?: string): ParsedOllamaRequest {
   if (Array.isArray(body.tools) && body.tools.length > 0) {
     throw new Error('Tool calling is not supported on this router surface');
   }
@@ -129,7 +129,7 @@ export function parseOllamaChatRequest(body: OllamaChatRequest): ParsedOllamaReq
   const jsonSchema = typeof body.format === 'object' ? body.format : undefined;
 
   return {
-    model: normalizeModelId(body.model),
+    model: normalizeModelId(body.model ?? defaultModel),
     messages: prependInstruction(messages, buildJsonInstruction(body.format)),
     stream: body.stream !== false,
     maxTokens: readNumber(options.num_predict),
@@ -140,7 +140,7 @@ export function parseOllamaChatRequest(body: OllamaChatRequest): ParsedOllamaReq
   };
 }
 
-export function parseOllamaGenerateRequest(body: OllamaGenerateRequest): ParsedOllamaRequest {
+export function parseOllamaGenerateRequest(body: OllamaGenerateRequest, defaultModel?: string): ParsedOllamaRequest {
   const prompt = String(body.prompt ?? '').trim();
   if (!prompt) {
     throw new Error('prompt is required');
@@ -156,7 +156,7 @@ export function parseOllamaGenerateRequest(body: OllamaGenerateRequest): ParsedO
   const jsonSchema = typeof body.format === 'object' ? body.format : undefined;
 
   return {
-    model: normalizeModelId(body.model),
+    model: normalizeModelId(body.model ?? defaultModel),
     messages: prependInstruction(messages, buildJsonInstruction(body.format)),
     stream: body.stream !== false,
     maxTokens: readNumber(options.num_predict),
