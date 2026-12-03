@@ -630,7 +630,6 @@ const TEXT_MODEL_CAPABILITY_RANK: Record<string, number> = {
   'gemini-3.5-flash': 360,
   'gemini-3-flash': 340,
   'gemini-3-flash-preview': 340,
-  'gemini-robotics-er-2-preview': 335,
   'gemma-4-31b-it': 320,
   'gemini-2.5-flash': 310,
   'gemma-4-26b-a4b-it': 285,
@@ -655,12 +654,21 @@ function textModelCapabilityRank(modelId: string): number {
   return 180 + model.version * 10;
 }
 
+// Applies only to fallback candidates. The exact model is always handled separately.
+function textFallbackTier(modelId: string): number {
+  if (modelId === 'gemini-4-hydrogen') return -1;
+  if (modelId === 'gemini-robotics-er-2-preview') return 1;
+  return 0;
+}
+
 function compareTextFallbacks(
   requestedModelId: string,
   leftModelId: string,
   rightModelId: string,
   preferredOrder: Map<string, number>,
 ): number {
+  const tier = textFallbackTier(leftModelId) - textFallbackTier(rightModelId);
+  if (tier !== 0) return tier;
   const requested = classifyTextModel(requestedModelId);
   const requestedRank = textModelCapabilityRank(requested.normalized);
   const score = (candidateModelId: string): [number, number, number] => {
@@ -778,15 +786,15 @@ export function computeGeminiAttemptTimeoutMs(input: {
   providerTimeoutMs: number;
   deadline: number;
   remainingModels: number;
-  primaryModel?: string;
+  attemptModel?: string;
   now?: number;
 }): number {
   const now = input.now ?? Date.now();
   const remainingMs = Math.max(1_000, input.deadline - now);
   const providerCap = effectiveRequestTimeoutMs(input.providerTimeoutMs);
   if (input.remainingModels <= 0) return Math.max(1_000, Math.min(providerCap, remainingMs));
-  if (input.primaryModel === 'gemini-4-hydrogen') {
-    // Leave at least half the remaining request budget for Flash and later candidates.
+  if (input.attemptModel === 'gemini-4-hydrogen') {
+    // Hydrogen often needs longer than Flash, even as a fallback. Reserve half the remaining budget for later models.
     return Math.max(1_000, Math.min(providerCap, HYDROGEN_ATTEMPT_TIMEOUT_MS, Math.floor(remainingMs / 2)));
   }
   // Preserve time for later model candidates. An early model can no longer occupy a
@@ -1046,7 +1054,8 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
           if (hasKey && ledger.getAvailability(group.id, entry.model, estimatedTokens).available) recent.add(entry.model);
         }
       }
-      const ranked = modelAttempts.slice(1).sort((left, right) => Number(recent.has(right)) - Number(recent.has(left)));
+      const ranked = modelAttempts.slice(1).sort((left, right) =>
+        textFallbackTier(left) - textFallbackTier(right) || Number(recent.has(right)) - Number(recent.has(left)));
       modelAttempts.splice(1, ranked.length, ...ranked);
     }
     if (modelAttempts.length === 0) {
@@ -1229,7 +1238,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
               providerTimeoutMs: config.timeoutMs,
               deadline: budget.deadline,
               remainingModels: remainingModels.length,
-              primaryModel: modelIndex === 0 ? model : undefined,
+              attemptModel: model,
             }), requestOptions),
           });
           const payload = await response.json().catch(() => ({}));

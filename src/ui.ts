@@ -3244,7 +3244,6 @@ export function renderAppShell(input: {
         'gemini-3.6-flash',
         'gemini-3.5-flash',
         'gemini-3-flash-preview',
-        'gemini-robotics-er-2-preview',
         'gemini-3-flash',
         'gemini-2.5-pro',
         'gemma-4-31b-it',
@@ -3256,6 +3255,7 @@ export function renderAppShell(input: {
         'gemini-2.5-flash-lite',
         'gemini-2.0-flash',
         'gemini-2.0-flash-lite',
+        'gemini-robotics-er-2-preview',
         'gemini-embedding-2',
         'gemini-embedding-001',
       ];

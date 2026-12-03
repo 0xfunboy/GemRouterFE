@@ -133,6 +133,26 @@ describe('Gemini request scheduler', () => {
     assert.equal(result.fallbackAttempts?.[0].statusCode, 429);
   });
 
+  it('keeps Hydrogen first and Robotics last among authorized POLTrack fallbacks, even after a Robotics success', async (t) => {
+    const hydrogen = 'gemini-4-hydrogen', robotics = 'gemini-robotics-er-2-preview', general = 'gemini-3.1-flash-lite';
+    const models = [robotics, trackPrimary, general, hydrogen];
+    const client = createGeminiApiClient(makeConfig({ keyCount: 1, limits: Object.fromEntries(
+      models.map((model) => [model, { rpm: 20, tpm: 25_000, rpd: 100 }])) }));
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      const model = modelFromUrl(url);
+      calls.push(model);
+      return model === robotics ? okResponse(model) : Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503 });
+    });
+    const direct = await client.chat(trackPrompt, { model: robotics, allowedModelIds: models });
+    assert.equal(direct.backendModel, robotics);
+    assert.deepEqual(calls, [robotics]);
+    calls.length = 0;
+    const fallback = await client.chat(trackPrompt, { model: trackPrimary, sessionKey: trackSession, allowedModelIds: models });
+    assert.equal(fallback.backendModel, robotics);
+    assert.deepEqual(calls, [trackPrimary, hydrogen, general, robotics]);
+  });
+
   it('keeps the previous primary-key rotation for other sessions and a single authorized model', async (t) => {
     const sessions = [
       { sessionKey: trackSession.replace(':gemrouter:', ':openai:'), allowedModelIds: trackModels },
@@ -375,6 +395,23 @@ describe('Gemini request scheduler', () => {
     );
   });
 
+  it('keeps the explicit model first, Hydrogen first among eligible fallbacks and Robotics last', () => {
+    const robotics = 'gemini-robotics-er-2-preview', hydrogen = 'gemini-4-hydrogen', lite = 'gemini-3.5-flash-lite';
+    for (const order of [DEFAULT_DIRECT_MODEL_IDS, DEFAULT_FREE_TIER_TEXT_MODEL_IDS, DEFAULT_TEXT_FALLBACK_MODEL_IDS]) {
+      assert.equal(order[0], hydrogen);
+      assert.equal(order.at(-1), robotics);
+    }
+    const ids = [robotics, lite, trackPrimary, hydrogen];
+    const plan = (requestedModelId: string, allowedModelIds = ids) => buildGeminiModelAttemptPlan({
+      requestedModelId, allowedModelIds, preferredFallbackModelIds: ids,
+    });
+    assert.deepEqual(plan(trackPrimary), [trackPrimary, hydrogen, lite, robotics]);
+    assert.deepEqual(plan(hydrogen), [hydrogen, trackPrimary, lite, robotics]);
+    assert.deepEqual(plan(trackPrimary, ids.filter((id) => id !== hydrogen)), [trackPrimary, lite, robotics]);
+    assert.deepEqual(plan(lite, [lite]), [lite]);
+    assert.deepEqual(plan(robotics).slice(0, 2), [robotics, hydrogen]);
+  });
+
   it('respects both strict models and the per-request allowlist', () => {
     assert.deepEqual(
       buildGeminiModelAttemptPlan({
@@ -416,12 +453,12 @@ describe('Gemini request scheduler', () => {
   });
 
   it('gives primary Hydrogen more time and reserves at least half the deadline for downgrades', () => {
-    const input = { primaryModel: 'gemini-4-hydrogen', providerTimeoutMs: 120_000, remainingModels: 4, now: 0 };
+    const input = { attemptModel: 'gemini-4-hydrogen', providerTimeoutMs: 120_000, remainingModels: 4, now: 0 };
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000 }), 37_500);
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 120_000 }), 45_000);
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 30_000 }), 15_000);
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000, providerTimeoutMs: 12_000 }), 12_000);
-    assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000, primaryModel: 'gemini-3.8-flash' }), 15_000);
+    assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000, attemptModel: 'gemini-3.8-flash' }), 15_000);
   });
 
   it('treats a request larger than every account TPM as locally ineligible', () => {

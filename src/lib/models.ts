@@ -1,6 +1,4 @@
-// Ordered strongest -> weakest. The strong, low-RPD flagships are tried first for
-// quality; the high-RPD lite/gemma models sit at the tail so the fallback chain has
-// large daily headroom (3.1-flash-lite 500/project, Gemma 14.4K/project) before "busy".
+// Built-in text order: general models first; use the specialized robotics model last.
 export const DEFAULT_DIRECT_MODEL_IDS = [
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
@@ -8,26 +6,14 @@ export const DEFAULT_DIRECT_MODEL_IDS = [
   'gemini-3.6-flash',
   'gemini-3.5-flash',
   'gemini-3-flash-preview',
-  'gemini-robotics-er-2-preview',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemma-4-31b-it',
   'gemma-4-26b-a4b-it',
+  'gemini-robotics-er-2-preview',
 ] as const;
 
-export const DEFAULT_FREE_TIER_TEXT_MODEL_IDS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash',
-  'gemini-3-flash-preview',
-  'gemini-robotics-er-2-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemma-4-31b-it',
-  'gemma-4-26b-a4b-it',
-] as const;
+export const DEFAULT_FREE_TIER_TEXT_MODEL_IDS = DEFAULT_DIRECT_MODEL_IDS;
 
 export const DEFAULT_FREE_TIER_AUDIO_MODEL_IDS = [
   'gemini-3.1-flash-tts-preview',
@@ -63,19 +49,7 @@ export const DEFAULT_FREE_TIER_EMBEDDING_MODEL_IDS = [
   'gemini-embedding-001',
 ] as const;
 
-export const DEFAULT_TEXT_FALLBACK_MODEL_IDS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash',
-  'gemini-3-flash-preview',
-  'gemini-robotics-er-2-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemma-4-31b-it',
-  'gemma-4-26b-a4b-it',
-] as const;
+export const DEFAULT_TEXT_FALLBACK_MODEL_IDS = DEFAULT_DIRECT_MODEL_IDS;
 
 export interface PublicModelDescriptor {
   id: string;
