@@ -3563,6 +3563,10 @@ export function renderAppShell(input: {
         return modelSupportsChat(entry) || modelSupportsImage(entry) || capabilities.longRunning === true || capabilities.decisions === true;
       }
 
+      function modelSupportsAppPolicy(entry) {
+        return modelSupportsRouter(entry) || modelCapabilities(entry).embeddings === true;
+      }
+
       function modelCapabilityTags(entry) {
         const capabilities = modelCapabilities(entry);
         return [
@@ -3586,8 +3590,9 @@ export function renderAppShell(input: {
             displayName: id,
             label: id,
             capabilities: {
-              chat: id !== 'gemini-decision-1',
+              chat: id !== 'gemini-decision-1' && !/embedding/i.test(String(id)),
               decisions: id === 'gemini-decision-1',
+              embeddings: /embedding/i.test(String(id)),
               imageGeneration: /image|nano-banana/i.test(String(id)),
             },
           };
@@ -3658,15 +3663,15 @@ export function renderAppShell(input: {
         const entries = sourceEntries
           .slice()
           .sort(function(left, right) {
-            const leftCompatible = modelSupportsRouter(left) ? 0 : 1;
-            const rightCompatible = modelSupportsRouter(right) ? 0 : 1;
+            const leftCompatible = modelSupportsAppPolicy(left) ? 0 : 1;
+            const rightCompatible = modelSupportsAppPolicy(right) ? 0 : 1;
             if (leftCompatible !== rightCompatible) return leftCompatible - rightCompatible;
             return byModelPower(left, right);
           });
 
         allowedModelsOptions.innerHTML = entries.map(function(entry) {
           const id = modelId(entry);
-          const compatible = modelSupportsRouter(entry);
+          const compatible = modelSupportsAppPolicy(entry);
           const capabilityTags = modelCapabilityTags(entry);
           const notes = [];
           if (modelDisplayName(entry) && modelDisplayName(entry) !== id) notes.push(modelDisplayName(entry));

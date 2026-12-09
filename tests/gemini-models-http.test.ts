@@ -11,11 +11,13 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const decision = 'gemini-decision-1', hydrogen = 'gemini-4-hydrogen', flash = 'gemini-3.8-flash';
+const embeddingModels = ['gemini-embedding-2', 'gemini-embedding-001'];
 
 test('Gemini HTTP routes enforce per-app access, track decision usage and downgrade Hydrogen on overload', { timeout: 45_000 }, async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'gemrouter-models-http-'));
   const fixtureKey = randomBytes(24).toString('hex'), admin = randomBytes(24).toString('hex'), restricted = randomBytes(24).toString('hex');
   const calls: string[] = [];
+  let embeddingBusy = false;
   let busy = false;
   const upstream = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://localhost');
@@ -25,10 +27,19 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
     };
     if (req.headers['x-goog-api-key'] !== fixtureKey && url.searchParams.get('key') !== fixtureKey) return payload(401, {});
     if (url.pathname === '/v1beta/models') {
-      return payload(200, { models: [decision, hydrogen, flash].map((id) => ({ name: 'models/' + id,
-        supportedGenerationMethods: [id === decision ? 'createDecision' : 'generateContent'] })) });
+      return payload(200, { models: [decision, hydrogen, flash, ...embeddingModels].map((id) => ({ name: 'models/' + id,
+        supportedGenerationMethods: [embeddingModels.includes(id) ? 'embedContent' : id === decision ? 'createDecision' : 'generateContent'] })) });
     }
     calls.push(url.pathname);
+    const embeddingModel = embeddingModels.find((id) => url.pathname === '/v1beta/models/' + id + ':embedContent');
+    if (embeddingModel) {
+      if (embeddingBusy && embeddingModel === embeddingModels[0]) return payload(503, { error: { status: 'UNAVAILABLE', message: 'Model is overloaded.' } });
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      assert.equal(body.outputDimensionality, 3072);
+      return payload(200, { embedding: { values: Array(3072).fill(0.1) } });
+    }
     if (url.pathname === '/v1beta/decisions') return payload(200, {
       answers: { red: { type: 'noul', noul: 0.99, confidence: 0.99 } }, usage: { total_input_tokens: 73, total_output_tokens: 0, total_tokens: 73 },
     });
@@ -47,7 +58,7 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
     env: { PATH: process.env.PATH, DOTENV_CONFIG_PATH: path.join(dir, 'no-env'), HOST: '127.0.0.1', PORT: '0',
       GEMROUTER_ROOT_DIR: dir, GEMROUTER_CODEX_ENABLED: 'false', GEMROUTER_CODEX_PRIVATE_DIR: path.join(dir, 'private'),
       GEMROUTER_GEMINI_API_BASE_URL: 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port,
-      GEMROUTER_GEMINI_API_ACCOUNT_MODELS_REFRESH_MS: '0', GEMROUTER_GEMINI_API_KEYS_JSON: JSON.stringify([{ id: 'fixture', key: fixtureKey, models: [decision, hydrogen, flash] }]),
+      GEMROUTER_GEMINI_API_ACCOUNT_MODELS_REFRESH_MS: '0', GEMROUTER_GEMINI_API_KEYS_JSON: JSON.stringify([{ id: 'fixture', key: fixtureKey, models: [decision, hydrogen, flash, ...embeddingModels] }]),
       GEMROUTER_ADMIN_TOKEN: admin, GEMROUTER_BOOTSTRAP_API_KEY: restricted, GEMROUTER_BOOTSTRAP_MODEL_ACCESS: 'custom',
       GEMROUTER_BOOTSTRAP_ALLOWED_MODELS: flash, GEMROUTER_FREE_TIER_TEXT_MODELS: [hydrogen, flash].join(','),
       GEMROUTER_TEXT_FALLBACK_MODELS: [hydrogen, flash].join(',') },
@@ -121,4 +132,42 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
   assert.equal(await answer(restricted), flash);
   const generate = (id: string) => '/v1beta/models/' + id + ':generateContent';
   assert.deepEqual(calls, ['/v1beta/decisions', '/v1beta/decisions', generate(hydrogen), generate(flash), generate(hydrogen), generate(hydrogen), generate(flash), generate(flash)]);
+
+  const before = calls.length;
+  for (const model of embeddingModels) {
+    assert.equal((await call('/v1/embeddings', restricted, { model, input: 'hello', dimensions: 3072 })).status, 403);
+  }
+  assert.equal(calls.length, before, 'denied embeddings must not contact Google');
+  const adminSummary = await (await call('/admin/summary', admin)).json();
+  for (const model of embeddingModels) {
+    const entry = adminSummary.modelCatalog.find((entry: { id: string }) => entry.id === model);
+    assert.equal(entry?.capabilities.embeddings, true);
+    assert.equal(entry?.capabilities.chat, false);
+  }
+  const apps = await (await call('/admin/apps', admin)).json();
+  const originalApp = apps.data.find((entry: { name: string }) => entry.name === 'local-client');
+  assert.ok(originalApp);
+  const granted = await fetch(origin + '/admin/apps/' + originalApp.id, { method: 'PUT',
+    headers: { authorization: 'Bearer ' + admin, 'content-type': 'application/json' },
+    body: JSON.stringify({ modelAccess: 'custom', allowedModels: [flash, ...embeddingModels] }),
+  });
+  assert.equal(granted.status, 200);
+  assert.deepEqual((await granted.json()).app.allowedModels, [flash, ...embeddingModels]);
+  for (const route of ['/models', '/v1/models']) {
+    const visible = (await (await call(route, restricted)).json()).data.map((entry: { id: string }) => entry.id);
+    for (const model of embeddingModels) assert.ok(visible.includes(model));
+  }
+  for (const [i, model] of embeddingModels.entries()) {
+    const result = await call(i === 0 ? '/v1/embeddings' : '/embeddings', restricted, { model, input: 'hello', dimensions: 3072 });
+    assert.equal(result.status, 200, await result.clone().text());
+    const body = await result.json();
+    assert.equal(body.model, model);
+    assert.equal(body.data[0].embedding.length, 3072);
+    assert.equal(result.headers.get('x-gemrouter-backend-model'), model);
+  }
+  assert.equal((await call('/v1/embeddings', restricted, { model: 'bge-m3', input: 'hello' })).status, 404);
+  embeddingBusy = true;
+  const beforeFailure = calls.length;
+  assert.equal((await call('/v1/embeddings', restricted, { model: embeddingModels[0], input: 'hello' })).status, 503);
+  assert.ok(calls.slice(beforeFailure).every((route) => route.includes(embeddingModels[0])), 'embedding failures must never silently change vector spaces');
 });

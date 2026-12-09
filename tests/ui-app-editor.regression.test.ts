@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 import { renderAppShell } from '../src/ui.js';
 
@@ -21,6 +22,42 @@ function assertContains(source: string, pattern: RegExp, message: string): void 
 }
 
 describe('admin app editor regressions', () => {
+  it('lets an operator grant embeddings while keeping them out of the chat tester', () => {
+    const embeddings = ['gemini-embedding-2', 'gemini-embedding-001'];
+    const catalog = [
+      { id: 'gemini-test', capabilities: { chat: true } },
+      ...embeddings.map((id) => ({ id, capabilities: { chat: false, embeddings: true } })),
+      { id: 'live-only', capabilities: { live: true } },
+    ];
+    const allowedModelsOptions = { innerHTML: '' };
+    const promptModel = { value: '', innerHTML: '', disabled: false };
+    const context = {
+      state: { modelCatalog: catalog }, bootstrap: { modelIds: catalog.slice(0, 3).map((entry) => entry.id) },
+      allowedModelsOptions, allowedModelsAll: { checked: false }, promptModel, promptApp: { value: 'app' },
+      byModelPower: () => 0, escapeHtml: (value: string) => value,
+      syncAllowedModelControls: () => {}, updateAllowedModelsSummary: () => {},
+      findActiveAppById: () => ({ allowedModels: catalog.map((entry) => entry.id) }),
+    };
+    const script = scriptSection('function modelId(', 'function getAllowedModelSelection(')
+      + scriptSection('function renderAllowedModelsPicker(', 'function findActiveAppById(')
+      + scriptSection('function fillModelOptions(', 'function fillAppOptions(');
+    runInNewContext(script + "renderAllowedModelsPicker(state.modelCatalog, [], 'custom'); fillModelOptions();", context);
+    for (const id of embeddings) {
+      const input = allowedModelsOptions.innerHTML.match(new RegExp('<input[^>]+value="' + id + '"[^>]*>'))?.[0];
+      assert.ok(input, `${id} must be listed in the permission editor`);
+      assert.match(input, /data-compatible="true"/);
+      assert.doesNotMatch(input, /disabled/);
+      assert.ok(!promptModel.innerHTML.includes(id), 'embedding models must not be sent to chat routes');
+    }
+    assert.match(allowedModelsOptions.innerHTML, /value="live-only" disabled/);
+    context.state.modelCatalog = [];
+    runInNewContext('renderAllowedModelsPicker(getModelCatalog(), [], "custom"); fillModelOptions();', context);
+    for (const id of embeddings) {
+      assert.match(allowedModelsOptions.innerHTML, new RegExp('data-compatible="true" value="' + id + '"'));
+      assert.ok(!promptModel.innerHTML.includes(id), 'the bootstrap catalog must also distinguish embeddings');
+    }
+  });
+
   it('guards an app form against an admin-summary response captured for another app', () => {
     assertContains(
       shell,

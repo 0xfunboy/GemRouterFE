@@ -33,13 +33,28 @@ The paths below are relative to the origin. Client routes require an app key. A 
 | `POST /v1/responses` | `input` text or messages, optional `instructions`, `model`, `max_output_tokens` | Assistant text in `output[0].content[0].text` or Responses SSE events. |
 | `POST /v1beta/decisions` | `model`, `input`, `questions` | Typed `answers` keyed by question ID and native Google `usage` when supplied. |
 | `POST /v1/images/generations`, `POST /images/generations` | Authorized image model, `prompt`, optional `size`, `n: 1`, `response_format` | Gemini returns `data[0].b64_json` by default or a data URL for `url`. Agnes returns a provider URL. |
-| `POST /v1/embeddings`, `POST /embeddings` | Configured local embedding `model` and `input` as one string or an array of strings | `data[].embedding` vectors with indices, model and estimated input usage. |
+| `POST /v1/embeddings`, `POST /embeddings` | Authorized Gemini embedding `model`, `input` as one string or an array of strings, optional integer `dimensions`; configured local Ollama embeddings are also supported when enabled | `data[].embedding` vectors with indices, model and estimated input usage. |
 | `POST /v1/vision`, `POST /vision` | Chat messages containing text and inline image data | A synchronous chat completion from the configured local Ollama vision model. |
 | `POST /v1/videos`, `POST /videos` | Authorized Agnes video `model`, `prompt` and optional `size` | Waits for the provider job and returns `data[0].url`, `size` and `seconds`. |
 | `GET /api/version`, `GET /api/tags`, `POST /api/show` | Ollama surface. For show, supply `model` or `name`. | Compatibility version, models visible to the app, or model information. |
 | `POST /api/chat`, `POST /api/generate` | Ollama `messages` or `prompt`, optional `model`, `format`, `options`, `stream` | Newline-delimited JSON by default. Set `stream: false` for one JSON response. |
 
-GemRouter and DeepSeek share the unversioned model, chat and image routes. Either surface enables those paths. The OpenAI switch controls its model, chat, image and Responses routes. Decisions, local embeddings, local vision and Agnes video have their own provider availability checks. Ask the operator for the exact local models and enabled Agnes IDs when using these dedicated routes. The image route forwards `size` to Agnes. Gemini image requests currently use the provider's default dimensions. [Configuration](configuration.md)
+GemRouter and DeepSeek share the unversioned model, chat and image routes. Either surface enables those paths. The OpenAI switch controls its model, chat, image and Responses routes. Decisions, embeddings, local vision and Agnes video have their own provider availability checks. Ask the operator for the exact local models and enabled Agnes IDs when using these dedicated routes. The image route forwards `size` to Agnes. Gemini image requests currently use the provider's default dimensions. [Configuration](configuration.md)
+
+## Gemini embeddings without Ollama
+
+The built-in Gemini embedding models are `gemini-embedding-2` and `gemini-embedding-001`. In the dashboard app editor, select each required model under the custom model policy and save, or use the all-model policy. Both appear with an `embeddings` capability; they are selectable as permissions and excluded from the chat tester. Confirm access with `GET /v1/models` using the client's existing app key. `403 model_not_allowed` means the app lacks that model grant; a disabled or unsupported embedding model returns `404 embedding_model_not_available`.
+
+```bash
+curl -fsS "$GEMROUTER_URL/v1/embeddings" \
+  -H "Authorization: Bearer $GEMROUTER_APP_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-embedding-2","input":"A document to index","dimensions":3072}'
+```
+
+Each input produces an indexed vector in `data[]`. `dimensions` is forwarded to Google's `outputDimensionality`. Gemini requests use per-model account admission and quota accounting, and can retry another eligible key for the same model. They never require a running Ollama service or silently switch embedding models. Quota and retry controls apply independently of chat routing.
+
+Keep the embedding model and dimensions alongside every stored vector and query the matching index. The vector spaces of `gemini-embedding-2` and `gemini-embedding-001` are incompatible, including at the same 3072 dimensions. Switching from `bge-m3`, or between the two Gemini models, requires re-embedding the relevant index. A client-side fallback between Gemini embedding models needs separate model-specific indexes and matching query vectors; dimension checks alone are insufficient. See [Google's migration guidance](https://aistudio.google.com/docs/embeddings#migration).
 
 ## Messages, streaming and usage
 
