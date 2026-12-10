@@ -1210,6 +1210,10 @@ export function renderAppShell(input: {
       .quota-table th:nth-child(4), .quota-table td:nth-child(4),
       .quota-table th:nth-child(5), .quota-table td:nth-child(5) { width: 13%; }
       .quota-table th:nth-child(6), .quota-table td:nth-child(6) { width: 23%; }
+      .speech-quota-table th, .speech-quota-table td { width: 14%; }
+      .speech-quota-table th:nth-child(1), .speech-quota-table td:nth-child(1) { width: 34%; }
+      .speech-quota-table th:nth-child(2), .speech-quota-table td:nth-child(2) { width: 10%; }
+      .speech-quota-table th:nth-child(6), .speech-quota-table td:nth-child(6) { width: 14%; }
       .public-rpd-table { min-width: 0; table-layout: fixed; }
       .public-rpd-table th, .public-rpd-table td {
         padding: 7px 12px;
@@ -1888,7 +1892,7 @@ export function renderAppShell(input: {
       <section class="panel section" id="ollama-local-section" style="display:none">
         <div class="section-head">
           <div>
-            <div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.05</span><h3 class="section-title">${svgIcon('chart')} Ollama Local RPD</h3></div>
+            <div class="section-title-row"><h3 class="section-title">${svgIcon('chart')} Ollama Local RPD</h3></div>
             <p class="section-copy">Local-only embedding and vision models with their daily request budgets (resets America/Los_Angeles).</p>
           </div>
         </div>
@@ -1900,6 +1904,22 @@ export function renderAppShell(input: {
             <tbody id="ollama-local-table"></tbody>
           </table>
         </div>
+      </section>
+
+      <section class="panel section" id="speech-overview-section" hidden>
+        <div class="section-head">
+          <div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.05</span><h3 class="section-title">${svgIcon('activity')} Gemini Text to Speech</h3></div>
+          <div id="speech-overview-queue" class="chip"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="table responsive-table quota-table speech-quota-table">
+            <thead>
+              <tr><th>Speech model</th><th>Accounts</th><th>RPM used</th><th>TPM used</th><th>RPD used</th><th>RPD left</th></tr>
+            </thead>
+            <tbody id="speech-overview-quota"></tbody>
+          </table>
+        </div>
+        <p id="speech-overview-reset" class="footer-note"></p>
       </section>
 
       <section class="panel section" id="agnes-section" style="display:none">
@@ -2229,7 +2249,7 @@ export function renderAppShell(input: {
             <div id="speech-queue" class="footer-note" role="status"></div>
             <div class="table-wrap">
               <table class="table responsive-table">
-                <thead><tr><th>Speech model</th><th>Projects in pool</th><th>RPM used</th><th>TPM used</th><th>RPD used</th></tr></thead>
+                <thead><tr><th>Speech model</th><th>Accounts</th><th>RPM used</th><th>TPM used</th><th>RPD used</th><th>RPD left</th></tr></thead>
                 <tbody id="speech-quota"></tbody>
               </table>
             </div>
@@ -3766,26 +3786,56 @@ export function renderAppShell(input: {
         speechForm.querySelector('button[type="submit"]').disabled = !apps.length || speechForm.dataset.submitting === 'true';
       }
 
-      function renderSpeech(data) {
-        const speech = data.speech || {};
-        const queue = speech.queue || {};
-        document.getElementById('speech-queue').textContent = speech.models && speech.models.length
-          ? 'Active ' + queue.active + '/' + queue.concurrency + ' · Waiting ' + queue.queued + '/' + queue.maxQueued
-          : 'Speech synthesis is disabled.';
-        const groups = data.backends && data.backends.geminiApi && data.backends.geminiApi.quotaGroups || [];
-        document.getElementById('speech-quota').innerHTML = (speech.models || []).map(function(id) {
+      function speechQueueLabel(queue) {
+        return queue ? 'Active ' + queue.active + '/' + queue.concurrency + ' · Waiting ' + queue.queued + '/' + queue.maxQueued : '';
+      }
+
+      function renderSpeechQuota(table, models, groups) {
+        table.innerHTML = models.map(function(id) {
           const rows = groups.flatMap(function(group) {
-            return (group.models || []).filter(function(model) { return model.model === id && model.accountIds && model.accountIds.length; });
+            return (group.models || []).filter(function(model) {
+              return model.model === id && Array.isArray(model.accountIds) && model.accountIds.length > 0;
+            });
           });
+          const accounts = new Set(rows.flatMap(function(row) { return row.accountIds; }));
           const metric = function(name) {
             if (!rows.length) return '—';
-            const used = rows.reduce(function(sum, row) { return sum + Number(row[name] && row[name].used || 0); }, 0);
-            if (rows.some(function(row) { return !Number.isFinite(row[name] && row[name].limit); })) return fmtNumber(used);
-            return fmtNumber(used) + ' / ' + fmtNumber(rows.reduce(function(sum, row) { return sum + row[name].limit; }, 0));
+            const counters = rows.map(function(row) { return row[name]; });
+            const used = counters.every(function(counter) { return Number.isFinite(counter && counter.used); })
+              ? fmtNumber(counters.reduce(function(sum, counter) { return sum + counter.used; }, 0)) : '—';
+            const limit = counters.every(function(counter) { return Number.isFinite(counter && counter.limit); })
+              ? fmtNumber(counters.reduce(function(sum, counter) { return sum + counter.limit; }, 0)) : '—';
+            return used + ' / ' + limit;
           };
-          return '<tr><td>' + escapeHtml(id) + '</td><td>' + rows.length + '</td>' +
-            '<td>' + metric('rpm') + '</td><td>' + metric('tpm') + '</td><td>' + metric('rpd') + '</td></tr>';
+          const rpd = rows.map(function(row) { return row.rpd; });
+          const remaining = rpd.length && rpd.every(function(counter) { return Number.isFinite(counter && counter.remaining); })
+            ? fmtNumber(rpd.reduce(function(sum, counter) { return sum + counter.remaining; }, 0)) : '—';
+          return '<tr><td data-label="Speech model"><strong>' + escapeHtml(id) + '</strong></td>' +
+            '<td data-label="Accounts">' + fmtNumber(accounts.size) + '</td>' +
+            '<td data-label="RPM used">' + metric('rpm') + '</td><td data-label="TPM used">' + metric('tpm') + '</td>' +
+            '<td data-label="RPD used">' + metric('rpd') + '</td><td data-label="RPD left">' + remaining + '</td></tr>';
         }).join('');
+      }
+
+      function renderPublicSpeech(summary) {
+        const speech = summary.speech;
+        const section = document.getElementById('speech-overview-section');
+        section.hidden = !speech || !speech.models || !speech.models.length;
+        if (section.hidden) return;
+        const quota = (summary.provider && summary.provider.quota) || {};
+        document.getElementById('speech-overview-queue').textContent = speechQueueLabel(speech.queue);
+        document.getElementById('speech-overview-reset').textContent =
+          'Local quota estimates. RPD resets at ' + (quota.rpdResetAt ? formatTimestamp(quota.rpdResetAt) : 'the next Pacific midnight') + '.';
+        renderSpeechQuota(document.getElementById('speech-overview-quota'), speech.models, quota.quotaGroups || []);
+      }
+
+      function renderSpeech(data) {
+        const speech = data.speech || {};
+        const models = speech.models || [];
+        document.getElementById('speech-queue').textContent = models.length
+          ? speechQueueLabel(speech.queue) : 'Speech synthesis is disabled.';
+        const groups = data.backends && data.backends.geminiApi && data.backends.geminiApi.quotaGroups || [];
+        renderSpeechQuota(document.getElementById('speech-quota'), models, groups);
         syncSpeechOptions();
       }
 
@@ -4462,6 +4512,7 @@ export function renderAppShell(input: {
           renderPublicStats(data);
           updateEcgTelemetry(data);
           renderPublicRpd(data);
+          renderPublicSpeech(data);
           await loadCodexQuota();
           renderNvidiaModels(data);
           renderOllamaLocalRpd(data);
