@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { coerceCompatibilityState, type ApiSurface } from './lib/compatibility.js';
+import { SPEECH_MODELS } from './lib/speech.js';
 import {
   buildFreeTierModelIds,
   buildPublicModelIds,
@@ -61,6 +62,8 @@ export interface RuntimeConfig {
   ollama: OllamaRouterConfig;
   ollamaLocal: OllamaLocalConfig;
   agnes: AgnesConfig;
+  economyGemmaAppIds: string[];
+  speech: { modelIds: string[]; maxConcurrent: number; maxQueued: number; timeoutMs: number; encoder: string };
   llmRouting: {
     backendOrder: LLMBackendId[];
     /** Hard ceiling for the whole request across all backends/fallbacks. */
@@ -502,7 +505,9 @@ export function loadConfig(
   const geminiApiEnabled = readBoolean(env, geminiApiKeys.length > 0, 'GEMROUTER_GEMINI_API_ENABLED');
   const decisionModels = geminiApiEnabled ? [GEMINI_DECISION_MODEL] : [];
   const embeddingModels = geminiApiEnabled ? freeTierEmbeddingModelIds : [];
-  const modelIds = buildPublicModelIds([...directModels, ...embeddingModels, ...decisionModels, ...(codex.enabled ? codex.models : [])]);
+  const speechModels = geminiApiEnabled ? [...new Set(readList(env, [...SPEECH_MODELS], 'GEMROUTER_TTS_MODELS')
+    .map((id) => id.toLowerCase()).filter((id) => SPEECH_MODELS.some((model) => model === id)))] : [];
+  const modelIds = buildPublicModelIds([...directModels, ...embeddingModels, ...speechModels, ...decisionModels, ...(codex.enabled ? codex.models : [])]);
 
   return {
     codex,
@@ -561,7 +566,7 @@ export function loadConfig(
           'BAIRBI_BOOTSTRAP_ALLOWED_MODELS',
           'BARIBI_BOOTSTRAP_ALLOWED_MODELS',
         ),
-        [...freeTierTextModelIds, ...embeddingModels, ...nvidiaModelIds, ...decisionModels],
+        [...freeTierTextModelIds, ...embeddingModels, ...speechModels, ...nvidiaModelIds, ...decisionModels],
         modelIds,
       ),
       sessionNamespace: pick(
@@ -700,6 +705,14 @@ export function loadConfig(
       videoTimeoutMs: readNumber(env, 300_000, 'GEMROUTER_AGNES_VIDEO_TIMEOUT_MS'),
       videoPollMs: readNumber(env, 12_000, 'GEMROUTER_AGNES_VIDEO_POLL_MS'),
       usageStorePath: path.resolve(rootDir, pick(env, 'GEMROUTER_AGNES_USAGE_PATH') ?? 'data/agnes-usage.json'),
+    },
+    economyGemmaAppIds: readList(env, [], 'GEMROUTER_ECONOMY_GEMMA_APP_IDS'),
+    speech: {
+      modelIds: speechModels,
+      maxConcurrent: Math.max(1, Math.min(8, Math.floor(readNumber(env, 2, 'GEMROUTER_TTS_MAX_CONCURRENT')))),
+      maxQueued: Math.max(0, Math.min(128, Math.floor(readNumber(env, 24, 'GEMROUTER_TTS_MAX_QUEUED')))),
+      timeoutMs: Math.max(1000, Math.min(90_000, Math.floor(readNumber(env, 60_000, 'GEMROUTER_TTS_TIMEOUT_MS')))),
+      encoder: pick(env, 'GEMROUTER_TTS_FFMPEG') ?? 'ffmpeg',
     },
     llmRouting: {
       backendOrder: [...effectiveBackendOrder.filter((id) => id !== 'codex'), ...(codex.enabled ? ['codex' as const] : [])],

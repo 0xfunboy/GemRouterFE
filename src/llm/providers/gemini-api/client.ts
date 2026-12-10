@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { decodeSpeechWav, SPEECH_MODELS } from '../../../lib/speech.js';
 
 import {
   DEFAULT_DIRECT_MODEL_IDS,
@@ -21,7 +22,7 @@ import { GeminiApiKeyPool, type GeminiApiKeyReservation, type GeminiApiLocalBack
 import { GeminiApiModelDiscovery } from './modelDiscovery.js';
 import { GeminiApiQuotaLedger } from './quotaLedger.js';
 import type { GeminiApiKeyConfig, GeminiApiModelInfo, GeminiApiProviderConfig, GeminiApiUpstreamErrorSnapshot } from './types.js';
-import type { LLMClient, LLMMessage, LLMOptions, LLMResponse, LLMStreamChunk } from '../../types.js';
+import type { LLMClient, LLMFallbackAttempt, LLMMessage, LLMOptions, LLMResponse, LLMStreamChunk } from '../../types.js';
 
 interface GeminiGenerateResponse {
   candidates?: Array<{
@@ -828,7 +829,15 @@ export interface GeminiEmbeddingClient {
 
 type GeminiDecisionClient = { decide: (input: unknown, signal?: AbortSignal) => Promise<GeminiDecisionResult> };
 
-export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClient & GeminiDecisionClient & GeminiEmbeddingClient {
+interface GeminiSpeechClient {
+  speechModels(modelIds: string[]): string[];
+  speak(input: string, voice: string, models: string[], signal: AbortSignal): Promise<{
+    wav: Buffer; model: string; keyId: string; quotaGroup: string; attempts: LLMFallbackAttempt[];
+    promptTokens: number; completionTokens: number; totalTokens?: number;
+  }>;
+}
+
+export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClient & GeminiDecisionClient & GeminiEmbeddingClient & GeminiSpeechClient {
   const ledger = new GeminiApiQuotaLedger(config);
   const accountCatalog = new GeminiAccountModelCatalog(config);
   let keyPool = new GeminiApiKeyPool(config, ledger, accountCatalog);
@@ -1429,6 +1438,73 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       }
     },
 
+    speechModels(modelIds: string[]): string[] {
+      return modelIds.filter((model) => config.keys.some((key) =>
+        key.enabled && keyAllowsModel(key, model) && accountCatalog.allows(key.id, model)));
+    },
+
+    async speak(input: string, voice: string, models: string[], signal: AbortSignal) {
+      void discovery.refreshIfStale();
+      const attempts: LLMFallbackAttempt[] = [];
+      const estimatedTokens = estimateGeminiAdmissionTokens([{ role: 'user', content: input }]);
+      let lastError: GeminiApiProviderError | undefined;
+      for (const model of models.filter((id) => SPEECH_MODELS.some((supported) => supported === id))) {
+        const excludeKeyIds: string[] = [];
+        const endpoint = buildEndpoint(config, model);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          signal.throwIfAborted();
+          let reservation: GeminiApiKeyReservation;
+          try {
+            reservation = keyPool.reserve(model, estimatedTokens, { excludeKeyIds });
+          } catch (error) {
+            if (!(error instanceof GeminiApiProviderError)) throw error;
+            lastError ??= error;
+            if (attempt === 0) attempts.push({ model, reason: error.code, backend: 'gemini-api' });
+            break;
+          }
+          const { id: keyId, quotaGroup, key } = reservation.key;
+          const ledgerEvent = { model, keyId, quotaGroup, requestId: reservation.requestId };
+          ledger.markDispatched(ledgerEvent);
+          try {
+            const response = await fetch(endpoint, {
+              method: 'POST', redirect: 'error',
+              headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: input }] }],
+                generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+              }),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(Math.min(config.timeoutMs, 22_000))]),
+            });
+            const payload = await response.json().catch(() => null);
+            accountCatalog.observeInference(keyId, model, response.status, payload, key);
+            if (!response.ok) throw recordGeminiHttpFailure(response, payload, endpoint, model, reservation);
+            const audio = (payload as GeminiGenerateResponse | null)?.candidates?.[0]?.content?.parts
+              ?.map((part) => part.inlineData ?? { mimeType: part.inline_data?.mime_type, data: part.inline_data?.data })
+              .find((part) => part.mimeType?.toLowerCase().startsWith('audio/'));
+            if (!audio?.data || !audio.mimeType) throw new Error('Gemini speech response did not contain audio.');
+            const wav = decodeSpeechWav(audio.data, audio.mimeType);
+            const usage = (payload as GeminiGenerateResponse | null)?.usageMetadata;
+            ledger.markSuccess({ ...ledgerEvent, promptTokens: usage?.promptTokenCount, upstreamHeaders: captureRateLimitHeaders(response) });
+            lastSelectedKeyId = keyId;
+            lastSelectedQuotaGroup = quotaGroup;
+            lastResolvedModel = model;
+            lastSuccessAt = nowIso();
+            return { wav, model, keyId, quotaGroup, attempts, promptTokens: usage?.promptTokenCount ?? estimatedTokens,
+              completionTokens: usage?.candidatesTokenCount ?? 0, totalTokens: usage?.totalTokenCount };
+          } catch (error) {
+            lastError = normalizeError(error, endpoint, model, reservation, true);
+            attempts.push({ model, keyId, quotaGroup, backend: 'gemini-api', reason: lastError.code, statusCode: lastError.options.statusCode });
+            if (!lastError.options.fallbackEligible || signal.aborted) throw withFallbackHistory(lastError, attempts);
+            if (!shouldRetryWithAnotherKey(lastError)) break;
+            excludeKeyIds.push(keyId);
+          }
+        }
+      }
+      throw withFallbackHistory(lastError ?? new GeminiApiProviderError(
+        'gemini_api_no_key_for_model', 'No authorized speech model is ready.', { statusCode: 503 },
+      ), attempts);
+    },
+
     async embed(rawModel, inputs, options): Promise<GeminiEmbeddingResult> {
       const model = normalizeGeminiApiModel(rawModel);
       if (isRetiredGeminiModelId(model) || !isGeminiEmbeddingModelId(model)) {
@@ -1775,7 +1851,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       }
       finally { activeAccountProbes--; }
     },
-  } as LLMClient & GeminiDecisionClient & GeminiEmbeddingClient & {
+  } as LLMClient & GeminiDecisionClient & GeminiEmbeddingClient & GeminiSpeechClient & {
     health: () => Record<string, unknown>;
     discoverModels: () => Promise<Record<string, unknown>>;
     refreshAccountModels: () => Promise<Record<string, unknown>>;

@@ -97,6 +97,9 @@ export const GEMINI_API_TIER1_LIMITS = {
     tpm: 50_000,
     rpd: 10_000,
   },
+  'gemini-3.8-flash-tts': { rpm: 3, tpm: 10_000, rpd: 10 },
+  'gemini-3.8-flash-lite-tts': { rpm: 3, tpm: 10_000, rpd: 10 },
+  'gemini-3.1-flash-tts-preview': { rpm: 3, tpm: 10_000, rpd: 10 },
   'gemini-robotics-er-2-preview': {
     rpm: 5,
     tpm: 250_000,

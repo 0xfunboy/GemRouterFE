@@ -2218,6 +2218,41 @@ export function renderAppShell(input: {
         <section class="panel section">
           <div class="section-head">
             <div>
+              <h3 class="section-title">Text to speech</h3>
+              <p class="section-copy"><span class="mono">POST /tts</span> · <span class="mono">POST /v1/audio/speech</span></p>
+            </div>
+            <button type="button" class="secondary section-toggle" data-section-toggle="speech-section-body" aria-controls="speech-section-body" aria-expanded="false">
+              <span class="section-toggle-label">Expand</span><span class="section-toggle-arrow" aria-hidden="true">▸</span>
+            </button>
+          </div>
+          <div id="speech-section-body" class="section-body hidden">
+            <div id="speech-queue" class="footer-note" role="status"></div>
+            <div class="table-wrap">
+              <table class="table responsive-table">
+                <thead><tr><th>Speech model</th><th>Projects in pool</th><th>RPM used</th><th>TPM used</th><th>RPD used</th></tr></thead>
+                <tbody id="speech-quota"></tbody>
+              </table>
+            </div>
+            <form id="speech-form" style="margin-top:16px">
+              <div class="form-grid">
+                <label>App<select id="speech-app" name="appId" required></select></label>
+                <label>Model<select id="speech-model" name="model"></select></label>
+                <label>Voice type<select id="speech-gender"><option value="">All voices</option><option value="female">Female</option><option value="male">Male</option></select></label>
+                <label>Voice<select id="speech-voice" name="voice" required></select></label>
+                <label>Format<select name="response_format"><option value="wav">WAV</option><option value="opus">Opus</option><option value="mp3">MP3</option></select></label>
+                <label>Speed<input name="speed" type="number" value="1" min="0.25" max="4" step="0.05" required /></label>
+              </div>
+              <label>Text<textarea name="input" rows="3" maxlength="4096" required></textarea></label>
+              <div class="button-row"><button type="submit">Generate audio</button></div>
+              <div class="status" id="speech-status" role="status"></div>
+              <audio id="speech-audio" controls hidden></audio>
+            </form>
+          </div>
+        </section>
+
+        <section class="panel section">
+          <div class="section-head">
+            <div>
               <div class="section-title-row"><span class="sec-num" aria-hidden="true">ADM.09</span><h3 class="section-title">Apps and API Keys</h3></div>
               <p class="section-copy">Create apps, rotate API keys, and manage client-facing limits from one console.</p>
             </div>
@@ -2489,6 +2524,14 @@ export function renderAppShell(input: {
       const promptStatus = document.getElementById('prompt-status');
       const promptResponse = document.getElementById('prompt-response');
       const promptImageOutput = document.getElementById('prompt-image-output');
+      const speechForm = document.getElementById('speech-form');
+      const speechApp = document.getElementById('speech-app');
+      const speechModel = document.getElementById('speech-model');
+      const speechGender = document.getElementById('speech-gender');
+      const speechVoice = document.getElementById('speech-voice');
+      const speechStatus = document.getElementById('speech-status');
+      const speechAudio = document.getElementById('speech-audio');
+      let speechAudioUrl = null;
       const imageLightbox = document.getElementById('image-lightbox');
       const imageLightboxMedia = document.getElementById('image-lightbox-media');
       const appKeyModal = document.getElementById('app-key-modal');
@@ -2696,6 +2739,8 @@ export function renderAppShell(input: {
             return { title: 'GemRouter / OpenAI images', detail: 'Traffic hitting /images/generations style compatibility routes' };
           case 'embeddings':
             return { title: 'Embeddings (/v1/embeddings)', detail: 'Traffic hitting Google & Ollama compatible embedding routes' };
+          case 'tts':
+            return { title: 'Text to speech', detail: 'Speech synthesis via /tts and /v1/audio/speech' };
           case 'responses':
             return { title: 'OpenAI responses', detail: 'Traffic hitting the OpenAI-style /responses endpoint' };
           case 'ollama_chat':
@@ -3564,7 +3609,8 @@ export function renderAppShell(input: {
       }
 
       function modelSupportsAppPolicy(entry) {
-        return modelSupportsRouter(entry) || modelCapabilities(entry).embeddings === true;
+        const capabilities = modelCapabilities(entry);
+        return modelSupportsRouter(entry) || capabilities.embeddings === true || capabilities.tts === true;
       }
 
       function modelCapabilityTags(entry) {
@@ -3590,9 +3636,10 @@ export function renderAppShell(input: {
             displayName: id,
             label: id,
             capabilities: {
-              chat: id !== 'gemini-decision-1' && !/embedding/i.test(String(id)),
+              chat: id !== 'gemini-decision-1' && !/embedding|-tts(?:-|$)/i.test(String(id)),
               decisions: id === 'gemini-decision-1',
               embeddings: /embedding/i.test(String(id)),
+              tts: /-tts(?:-|$)/i.test(String(id)),
               imageGeneration: /image|nano-banana/i.test(String(id)),
             },
           };
@@ -3645,7 +3692,7 @@ export function renderAppShell(input: {
         const summary = allowedModelsPicker ? allowedModelsPicker.querySelector('summary') : null;
         if (summary) {
           summary.textContent = allModels
-            ? ('All configured models (' + String(getModelCatalog().filter(modelSupportsRouter).length) + ')')
+            ? ('All configured models (' + String(getModelCatalog().filter(modelSupportsAppPolicy).length) + ')')
             : selected.length > 0
             ? ('Select allowed models (' + selected.length + ' selected)')
             : 'Select allowed models';
@@ -3694,6 +3741,88 @@ export function renderAppShell(input: {
           return !app.revokedAt && app.id === appId;
         }) || null;
       }
+
+      function syncSpeechOptions() {
+        const speech = state.adminSummary && state.adminSummary.speech || {};
+        const models = speech.models || [];
+        const assign = function(select, options) {
+          const current = select.value;
+          select.replaceChildren(...options.map(function(option) { return new Option(option.label, option.value); }));
+          if (options.some(function(option) { return option.value === current; })) select.value = current;
+        };
+        const apps = state.apps.filter(function(app) {
+          return !app.revokedAt && models.some(function(model) { return app.allowedModels.includes(model); });
+        });
+        assign(speechApp, apps.map(function(app) { return { value: app.id, label: app.name }; }));
+        const app = apps.find(function(app) { return app.id === speechApp.value; });
+        const granted = app ? models.filter(function(model) { return app.allowedModels.includes(model); }) : [];
+        assign(speechModel, [{ value: '', label: 'Automatic' }].concat(granted.map(function(model) {
+          return { value: model, label: model };
+        })));
+        const voices = (speech.voices || []).filter(function(voice) { return !speechGender.value || voice.gender === speechGender.value; });
+        assign(speechVoice, voices.map(function(voice) { return { value: voice.id, label: voice.id + ' · ' + voice.description }; }));
+        speechApp.disabled = !apps.length;
+        speechModel.disabled = !apps.length;
+        speechForm.querySelector('button[type="submit"]').disabled = !apps.length || speechForm.dataset.submitting === 'true';
+      }
+
+      function renderSpeech(data) {
+        const speech = data.speech || {};
+        const queue = speech.queue || {};
+        document.getElementById('speech-queue').textContent = speech.models && speech.models.length
+          ? 'Active ' + queue.active + '/' + queue.concurrency + ' · Waiting ' + queue.queued + '/' + queue.maxQueued
+          : 'Speech synthesis is disabled.';
+        const groups = data.backends && data.backends.geminiApi && data.backends.geminiApi.quotaGroups || [];
+        document.getElementById('speech-quota').innerHTML = (speech.models || []).map(function(id) {
+          const rows = groups.flatMap(function(group) {
+            return (group.models || []).filter(function(model) { return model.model === id && model.accountIds && model.accountIds.length; });
+          });
+          const metric = function(name) {
+            if (!rows.length) return '—';
+            const used = rows.reduce(function(sum, row) { return sum + Number(row[name] && row[name].used || 0); }, 0);
+            if (rows.some(function(row) { return !Number.isFinite(row[name] && row[name].limit); })) return fmtNumber(used);
+            return fmtNumber(used) + ' / ' + fmtNumber(rows.reduce(function(sum, row) { return sum + row[name].limit; }, 0));
+          };
+          return '<tr><td>' + escapeHtml(id) + '</td><td>' + rows.length + '</td>' +
+            '<td>' + metric('rpm') + '</td><td>' + metric('tpm') + '</td><td>' + metric('rpd') + '</td></tr>';
+        }).join('');
+        syncSpeechOptions();
+      }
+
+      speechApp.addEventListener('change', syncSpeechOptions);
+      speechGender.addEventListener('change', syncSpeechOptions);
+      speechForm.addEventListener('submit', async function(event) {
+        event.preventDefault();
+        if (speechForm.dataset.submitting === 'true') return;
+        speechForm.dataset.submitting = 'true';
+        speechForm.querySelector('button[type="submit"]').disabled = true;
+        speechStatus.textContent = 'Generating audio…';
+        if (speechAudioUrl) URL.revokeObjectURL(speechAudioUrl);
+        speechAudioUrl = null;
+        speechAudio.removeAttribute('src');
+        speechAudio.hidden = true;
+        try {
+          const form = speechForm.elements;
+          const response = await fetch('/admin/tts', {
+            method: 'POST', credentials: 'include',
+            headers: { 'content-type': 'application/json', 'x-gemrouter-csrf': state.csrfToken || '' },
+            body: JSON.stringify({ appId: speechApp.value, model: speechModel.value, voice: speechVoice.value,
+              input: form.input.value, speed: Number(form.speed.value), response_format: form.response_format.value }),
+          });
+          if (!response.ok) throw new Error(normalizeRequestError(response, await response.json().catch(function() { return null; })));
+          speechAudioUrl = URL.createObjectURL(await response.blob());
+          speechAudio.src = speechAudioUrl;
+          speechAudio.hidden = false;
+          speechStatus.textContent = [response.headers.get('x-gemrouter-backend-model'), response.headers.get('x-gemrouter-voice')]
+            .filter(Boolean).join(' · ');
+        } catch (error) {
+          speechStatus.textContent = error.message || 'Speech request failed.';
+        } finally {
+          speechForm.dataset.submitting = 'false';
+          syncSpeechOptions();
+          void loadAdminSummary().catch(function() {});
+        }
+      });
 
       function fillModelOptions(selectedModel) {
         const app = findActiveAppById(promptApp.value);
@@ -4363,6 +4492,7 @@ export function renderAppShell(input: {
           state.adminSummary = data;
           await loadCodexAccount();
           state.apps = data.apps;
+          renderSpeech(data);
           state.adminStats = data.stats || null;
           state.modelCatalog = Array.isArray(data.modelCatalog) ? data.modelCatalog : [];
           state.compatibility = data.compatibility || null;

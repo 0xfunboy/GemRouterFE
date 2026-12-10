@@ -19,6 +19,8 @@ Use this guide to choose a model policy, understand which provider handled a req
 
 For a provider pin, send `x-gemrouter-backend` with `gemini-api`, `nvidia` or `codex`. The default is `auto`. A provider pin disables switching to another provider. The Gemini client can still try other authorized Gemini models unless the requested model is strict. [Router](../src/llm/router.ts) · [Gemini model selection](../src/llm/providers/gemini-api/client.ts) · [Codex policy](codex-account.md)
 
+For apps selected by ID in `GEMROUTER_ECONOMY_GEMMA_APP_IDS`, a Gemma 4 request starts with the requested model and can fall back to authorized Gemma 4 or Flash Lite models. The delayed NVIDIA race uses only enabled Nemotron models explicitly granted to that app. All candidates use their provider's quota and cooldown. Other text requests use the regular routing policy.
+
 ## Accounts and project limits
 
 Google applies limits per project. Give every key for the same project the same `quotaGroup`. The local counters combine all eligible keys in that group for each model. Keys used elsewhere can consume capacity outside GemRouter’s counters. The project’s billing tier and effective limits are available in AI Studio. [Google rate limits](https://aistudio.google.com/docs/rate-limits)

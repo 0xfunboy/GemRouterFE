@@ -129,6 +129,10 @@ function resolveCrossBackendNvidiaHedge(
     && !/(?:embedding|image|audio|tts|live|veo)/.test(model);
   if (!textGeminiModel || config.strictModelIds?.includes(model)) return null;
 
+  if (opts?.nvidiaCandidateIds) {
+    return opts.nvidiaCandidateIds.length ? { model: 'nvidia-auto' } : null;
+  }
+
   const allowed = normalizedAllowedModels(opts);
   if (allowed?.has('nvidia-auto')) {
     return {
@@ -219,6 +223,11 @@ function isNvidiaOnlyModel(config: LLMRouterConfig, rawModel: unknown): boolean 
 function resolveBackendSequence(config: LLMRouterConfig, opts?: LLMOptions): LLMBackendId[] {
   const preference = opts?.backendPreference ?? 'auto';
   if (preference !== 'auto') return [preference];
+  if (opts?.nvidiaCandidateIds) {
+    const candidates: LLMBackendId[] = isNvidiaTierAlias(normalizedModel(opts.model)) ? ['nvidia']
+      : opts.nvidiaCandidateIds.length ? ['gemini-api', 'nvidia'] : ['gemini-api'];
+    return candidates.filter((backend) => config.backendOrder.includes(backend));
+  }
   if (isCodexRequest(String(opts?.model ?? ''))) {
     if (!config.backendOrder.includes('codex')) return ['codex'];
     return config.backendOrder.includes('gemini-api') && config.codexFallbackModels?.().length
@@ -321,6 +330,7 @@ export function createLlmRouter(
   // Non-nvidia backends can't serve a NVIDIA-only id: substitute the configured
   // Gemini fallback model for their attempt (the response keeps the real model used).
   function optsForBackend(backend: LLMBackendId, opts: LLMOptions): LLMOptions {
+    if (backend === 'nvidia' && opts.nvidiaCandidateIds) return { ...opts, model: 'nvidia-auto' };
     if (backend === 'nvidia' && allowsHydrogenNvidiaAutoFallback(opts)) {
       return { ...opts, model: 'nvidia-auto' };
     }
@@ -358,7 +368,8 @@ export function createLlmRouter(
         model: crossBackendHedge.model,
         tier: crossBackendHedge.tier,
         signal: signalFor(nvidiaController),
-        __nvidiaRouterHedge: true,
+        // A scoped pool can try other authorized candidates if the best one is unavailable.
+        __nvidiaRouterHedge: opts.nvidiaCandidateIds ? undefined : true,
       };
       let nvidiaHedgeFailure: LLMProviderError | null = null;
       let releaseNvidia!: () => void;
@@ -583,7 +594,7 @@ export function createLlmRouter(
           model: crossBackendHedge.model,
           tier: crossBackendHedge.tier,
           signal: signalFor(nvidiaController),
-          __nvidiaRouterHedge: true,
+          __nvidiaRouterHedge: opts.nvidiaCandidateIds ? undefined : true,
         };
         let nvidiaHedgeFailure: LLMProviderError | null = null;
         const geminiStream = backends.geminiApi.streamChat

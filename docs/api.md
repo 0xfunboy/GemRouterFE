@@ -34,12 +34,30 @@ The paths below are relative to the origin. Client routes require an app key. A 
 | `POST /v1beta/decisions` | `model`, `input`, `questions` | Typed `answers` keyed by question ID and native Google `usage` when supplied. |
 | `POST /v1/images/generations`, `POST /images/generations` | Authorized image model, `prompt`, optional `size`, `n: 1`, `response_format` | Gemini returns `data[0].b64_json` by default or a data URL for `url`. Agnes returns a provider URL. |
 | `POST /v1/embeddings`, `POST /embeddings` | Authorized Gemini embedding `model`, `input` as one string or an array of strings, optional integer `dimensions`; configured local Ollama embeddings are also supported when enabled | `data[].embedding` vectors with indices, model and estimated input usage. |
+| `POST /tts`, `POST /v1/audio/speech` | Text in `input`, optional `model`, `voice`, `response_format`, and `speed` | Binary audio. `x-gemrouter-backend-model` and `x-gemrouter-voice` report the model and voice used. |
+| `GET /tts/voices` | App key, optional `gender=female` or `gender=male` | Model IDs authorized for this app, voice names, and output formats. |
 | `POST /v1/vision`, `POST /vision` | Chat messages containing text and inline image data | A synchronous chat completion from the configured local Ollama vision model. |
 | `POST /v1/videos`, `POST /videos` | Authorized Agnes video `model`, `prompt` and optional `size` | Waits for the provider job and returns `data[0].url`, `size` and `seconds`. |
 | `GET /api/version`, `GET /api/tags`, `POST /api/show` | Ollama surface. For show, supply `model` or `name`. | Compatibility version, models visible to the app, or model information. |
 | `POST /api/chat`, `POST /api/generate` | Ollama `messages` or `prompt`, optional `model`, `format`, `options`, `stream` | Newline-delimited JSON by default. Set `stream: false` for one JSON response. |
 
 GemRouter and DeepSeek share the unversioned model, chat and image routes. Either surface enables those paths. The OpenAI switch controls its model, chat, image and Responses routes. Decisions, embeddings, local vision and Agnes video have their own provider availability checks. Ask the operator for the exact local models and enabled Agnes IDs when using these dedicated routes. The image route forwards `size` to Agnes. Gemini image requests currently use the provider's default dimensions. [Configuration](configuration.md)
+
+## Text to speech
+
+Grant speech model IDs in the app editor. The IDs and their speech endpoint also appear in `GET /v1/models` for that app. Use `tts-1` for automatic selection or send a Gemini TTS model ID to try it first.
+
+```bash
+curl -fsS "$GEMROUTER_URL/v1/audio/speech" \
+  -H "Authorization: Bearer $GEMROUTER_APP_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tts-1","input":"Ciao, questa è una prova.","voice":"im_nicola","response_format":"opus","speed":1}' \
+  -o speech.ogg
+```
+
+WAV is the default at `/tts` and MP3 is the default at `/v1/audio/speech`. `opus` returns Ogg/Opus for Telegram. `pcm` returns raw 24 kHz mono signed 16-bit little-endian samples. The gateway also accepts `female` and `male` as voice aliases. For GoonersBot use the router origin as `TTS_BASE_URL` (the bot adds `/v1/audio/speech`), its app key as `TTS_API_KEY`, and `tts-1` as `TTS_MODEL`. The client voice names `im_nicola`, `am_michael`, and `em_alex` map to Gemini voices.
+
+The speech queue shares one request deadline with inference and audio encoding. A full queue returns HTTP 429 with `Retry-After`. The tracker records the served model and usage. [Speech configuration](configuration.md#gemini-speech) · [Google speech generation](https://aistudio.google.com/docs/speech-generation)
 
 ## Gemini embeddings without Ollama
 

@@ -10,6 +10,7 @@ export interface CompatibilityRoutes {
   embeddings?: string;
   embed?: string;
   images?: string;
+  speech?: string;
   responses?: string;
   tags?: string;
   generate?: string;
@@ -70,6 +71,7 @@ export function buildCompatibilityRoutes(baseUrl: string): Record<ApiSurface, Co
       models: `${root}/models`,
       chat: `${root}/chat/completions`,
       embeddings: `${root}/embeddings`,
+      speech: `${root}/tts`,
       images: `${root}/images/generations`,
     },
     openai: {
@@ -77,6 +79,7 @@ export function buildCompatibilityRoutes(baseUrl: string): Record<ApiSurface, Co
       models: `${root}/v1/models`,
       chat: `${root}/v1/chat/completions`,
       embeddings: `${root}/v1/embeddings`,
+      speech: `${root}/v1/audio/speech`,
       images: `${root}/v1/images/generations`,
       responses: `${root}/v1/responses`,
     },

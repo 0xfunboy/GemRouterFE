@@ -1,6 +1,8 @@
 import type { LLMBackendId, LLMFallbackAttempt } from './types.js';
 
 export type LLMProviderErrorCode =
+  | 'speech_queue_full'
+  | 'speech_encoding_failed'
   | 'backend_disabled'
   | 'backend_unavailable'
   | 'gemini_api_missing_key'

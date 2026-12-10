@@ -23,6 +23,9 @@ import {
   inferModelCapabilities,
   isGeminiEmbeddingModelId,
   isGeminiImageGenerationModelId,
+  isGeminiLiveModelId,
+  isGeminiNativeAudioModelId,
+  isGeminiTtsModelId,
   isGemRouterCompatibleModelCapabilities,
 } from './lib/models.js';
 import {
@@ -82,11 +85,13 @@ import { AppStore, type ApiAppRecord } from './store/appStore.js';
 import { CompatibilityStore } from './store/compatibilityStore.js';
 import { InteractionStore } from './store/interactions.js';
 import { loadUiAsset, renderAppShell } from './ui.js';
+import { encodeSpeech, parseSpeechRequest, SpeechQueue, SPEECH_FORMATS, SPEECH_VOICES } from './lib/speech.js';
 
 const PROJECT_NAME = 'GemRouter';
 const SERVICE_NAME = 'gem-router';
 const ADMIN_COOKIE_NAME = 'gemrouter_admin_session';
 const config = loadConfig();
+const speechQueue = new SpeechQueue(config.speech.maxConcurrent, config.speech.maxQueued);
 const MODEL_CONFIG_PATH = path.join(config.dataDir, 'model-config.json');
 const PRIVATE_BACKUP_EXCLUSIONS = [config.codex.privateDirectory, path.join(config.dataDir, 'chatgpt-gateway'),
   path.join(config.rootDir, '.runtime'),
@@ -96,7 +101,8 @@ const PRIVATE_BACKUP_EXCLUSIONS = [config.codex.privateDirectory, path.join(conf
 function knownGeminiTextModels(): string[] {
   return Object.keys(config.geminiApi.limits)
     .map((id) => id.toLowerCase())
-    .filter((id) => /^(gemini|gemma)-/.test(id) && !id.includes('embedding') && id !== GEMINI_DECISION_MODEL);
+    .filter((id) => /^(gemini|gemma)-/.test(id) && !isGeminiEmbeddingModelId(id) && !isGeminiTtsModelId(id)
+      && !isGeminiLiveModelId(id) && !isGeminiNativeAudioModelId(id) && id !== GEMINI_DECISION_MODEL);
 }
 
 function applyModelConfig(orderedModels: string[]): void {
@@ -632,7 +638,7 @@ function ensureModelAllowed(
 
 function isConfiguredTextModel(modelId: string): boolean {
   const normalized = normalizeModelId(modelId);
-  if (normalized === GEMINI_DECISION_MODEL) return false;
+  if (normalized === GEMINI_DECISION_MODEL || isGeminiTtsModelId(normalized)) return false;
   if (config.freeTierPolicy.textModelIds.includes(normalized)) return true;
   return config.modelIds.map((model) => model.toLowerCase()).includes(normalized) &&
     !config.freeTierPolicy.audioModelIds.includes(normalized) &&
@@ -648,12 +654,30 @@ function textModelsAllowedForApp(clientApp: AuthenticatedClientApp | ApiAppRecor
 function resolveTextModelForApp(
   clientApp: AuthenticatedClientApp | ApiAppRecord,
   requestedModel: string,
-): { model: string; requestedModel: string; policyFallbackReason?: string; allowedModelIds: string[] } | null {
+): { model: string; requestedModel: string; policyFallbackReason?: string; allowedModelIds: string[]; nvidiaCandidateIds?: string[] } | null {
   const requested = normalizeModelId(requestedModel);
   if (requested === GEMINI_DECISION_MODEL) {
     throw new LLMProviderError('gemini_api_invalid_request', 'gemini-api', 'Use POST /v1beta/decisions for Gemini Decision 1.', { statusCode: 400 });
   }
+  if (isGeminiTtsModelId(requested)) {
+    throw new LLMProviderError('gemini_api_invalid_request', 'gemini-api', 'Use POST /v1/audio/speech for speech models.', { statusCode: 400 });
+  }
   const allowedModelIds = textModelsAllowedForApp(clientApp);
+  if (config.economyGemmaAppIds.includes(clientApp.id) && /^gemma-4-/.test(requested)) {
+    const economyGemini = allowedModelIds.filter((model) =>
+      /^gemma-4-/.test(model) || /^gemini-[\d.]+-flash-lite(?:-preview)?$/.test(model));
+    const nvidiaCandidateIds = allowedModelIds.filter((model) => /^nvidia\/nemotron-/.test(model));
+    const model = economyGemini.includes(requested) ? requested
+      : config.freeTierPolicy.fallbackModelIds.find((candidate) => economyGemini.includes(candidate));
+    if (model) return { model, requestedModel: requested, allowedModelIds: economyGemini, nvidiaCandidateIds,
+      ...(model !== requested ? { policyFallbackReason: 'app_model_not_allowed' } : {}) };
+    // Keep an explicitly granted exact NVIDIA fallback when none of the Gemini models is enabled.
+    if (nvidiaCandidateIds.length && allowedModelIds.includes('nvidia-auto')) {
+      return { model: 'nvidia-auto', requestedModel: requested, allowedModelIds: economyGemini, nvidiaCandidateIds,
+        policyFallbackReason: 'app_model_not_allowed' };
+    }
+    return null;
+  }
   if (isCodexRequest(requested)) {
     if (!config.codex.enabled) throw new LLMProviderError('backend_disabled', 'codex', 'Codex provider is disabled.', { statusCode: 503 });
     if (!config.codex.models.includes(requested)) throw new LLMProviderError('codex_model_unavailable', 'codex', 'Unknown Codex model.', { statusCode: 404 });
@@ -676,6 +700,7 @@ function resolveTextModelForApp(
 function buildSessionOptions(input: {
   model: string;
   allowedModelIds?: string[];
+  nvidiaCandidateIds?: string[];
   maxTokens?: number;
   temperature?: number;
   sessionNamespace: string;
@@ -693,6 +718,7 @@ function buildSessionOptions(input: {
   return {
     model: input.model,
     allowedModelIds: input.allowedModelIds,
+    nvidiaCandidateIds: input.nvidiaCandidateIds,
     maxTokens: input.maxTokens,
     temperature: input.temperature,
     sessionKey,
@@ -726,6 +752,7 @@ function buildRequestLlmOptions(input: {
   sessionNamespace: string;
   model: string;
   allowedModelIds?: string[];
+  nvidiaCandidateIds?: string[];
   maxTokens?: number;
   temperature?: number;
   fingerprintFallback: string;
@@ -745,6 +772,7 @@ function buildRequestLlmOptions(input: {
     backendPreference: parseBackendPreference(input.request),
     model: input.model,
     allowedModelIds: input.allowedModelIds,
+    nvidiaCandidateIds: input.nvidiaCandidateIds,
     maxTokens: input.maxTokens,
     temperature: input.temperature,
     sessionNamespace: input.sessionNamespace,
@@ -1279,6 +1307,7 @@ function mapLlmErrorToHttp(error: unknown): {
 }
 
 function classifyInteractionRoute(route: string): string {
+  if (route.includes('/audio/speech') || /\/(?:admin\/)?tts(?:\?|$)/.test(route)) return 'tts';
   if (route.includes('/images/generations')) return 'images';
   if (route.includes('/embeddings') || route.includes('/api/embed')) return 'embeddings';
   if (route.includes('/chat/completions')) return 'chat';
@@ -1387,7 +1416,11 @@ function buildAppPickerModelCatalog(geminiApi: Record<string, unknown>): Array<R
     supportedGenerationMethods: ['embedContent'],
     capabilities: { chat: false, imageGeneration: false, live: false, nativeAudio: false, tts: false, embeddings: true, longRunning: false },
   }));
-  const providerEntries = [...buildAdminModelCatalog(geminiApi), ...embeddingEntries, ...buildNvidiaCatalogEntries(),
+  const speechEntries = config.speech.modelIds.map((id) => ({
+    id, displayName: id, label: `${id} [tts]`, provider: 'gemini-api',
+    supportedGenerationMethods: ['generateContent'], capabilities: inferModelCapabilities(id, ['generateContent']),
+  }));
+  const providerEntries = [...buildAdminModelCatalog(geminiApi), ...embeddingEntries, ...speechEntries, ...buildNvidiaCatalogEntries(),
     { id: GEMINI_DECISION_MODEL, displayName: 'Gemini Decision 1', provider: 'gemini-api',
       supportedGenerationMethods: ['createDecision'], capabilities: { chat: false, decisions: true } },
     ...codexLlm.models().map((model) => ({ id: model.model, provider: 'codex', displayName: model.displayName,
@@ -1709,6 +1742,7 @@ function getRuntimeSnapshot(
       ...codexLlm.models().map((model) => model.model),
       ...buildCompatibleSurfaceModelIds(geminiApiDiagnostics, 'chat-or-image'),
       ...(geminiApiAvailable ? config.freeTierPolicy.embeddingModelIds : []),
+      ...geminiApiLlm.speechModels(config.speech.modelIds),
       ...(config.geminiApi.enabled && config.geminiApi.keys.some((key) =>
         key.enabled && (!key.models?.length || key.models.includes(GEMINI_DECISION_MODEL))) ? [GEMINI_DECISION_MODEL] : []),
       ...(Array.isArray(ollamaDiagnostics.models)
@@ -1776,6 +1810,7 @@ function validateCodexAppPolicy(body: Record<string, unknown>): void {
 function listPublicEndpoints(): string[] {
   const endpoints = ['/', '/health', '/admin', '/auth/me', '/dashboard/summary'];
   if (config.geminiApi.enabled) endpoints.push('/v1beta/decisions');
+  if (config.speech.modelIds.length) endpoints.push('/tts', '/tts/voices', '/v1/audio/speech');
   if (isSurfaceEnabled('openai')) {
     endpoints.push('/v1/models', '/v1/provider/runtime', '/v1/provider/models', '/v1/provider/quota', '/v1/chat/completions', '/v1/responses', '/v1/images/generations', '/v1/embeddings');
   }
@@ -1815,6 +1850,7 @@ async function handleModelsRequest(
           created: 0,
           owned_by: PROJECT_NAME,
           ...(modelId === GEMINI_DECISION_MODEL ? { endpoint: '/v1beta/decisions' } : {}),
+          ...(isGeminiTtsModelId(modelId) ? { endpoint: '/v1/audio/speech' } : {}),
         })),
     };
   } finally {
@@ -1968,6 +2004,7 @@ async function handleChatCompletionsRequest(
       sessionNamespace: access.app.sessionNamespace,
       model: resolvedModel.model,
       allowedModelIds: resolvedModel.allowedModelIds,
+      nvidiaCandidateIds: resolvedModel.nvidiaCandidateIds,
       maxTokens: parsed.maxTokens,
       temperature: parsed.temperature,
       fingerprintFallback: createRequestFingerprint(parsed.messages),
@@ -2238,6 +2275,7 @@ async function handleResponsesRequest(
       sessionNamespace: access.app.sessionNamespace,
       model: resolvedModel.model,
       allowedModelIds: resolvedModel.allowedModelIds,
+      nvidiaCandidateIds: resolvedModel.nvidiaCandidateIds,
       maxTokens: parsed.maxTokens,
       temperature: parsed.temperature,
       fingerprintFallback: createRequestFingerprint(parsed.messages),
@@ -2714,6 +2752,7 @@ async function handleOllamaChatRequest(
       sessionNamespace: access.app.sessionNamespace,
       model: resolvedModel.model,
       allowedModelIds: resolvedModel.allowedModelIds,
+      nvidiaCandidateIds: resolvedModel.nvidiaCandidateIds,
       maxTokens: parsed.maxTokens,
       temperature: parsed.temperature,
       fingerprintFallback: createRequestFingerprint(parsed.messages),
@@ -2931,6 +2970,7 @@ async function handleOllamaGenerateRequest(
       sessionNamespace: access.app.sessionNamespace,
       model: resolvedModel.model,
       allowedModelIds: resolvedModel.allowedModelIds,
+      nvidiaCandidateIds: resolvedModel.nvidiaCandidateIds,
       maxTokens: parsed.maxTokens,
       temperature: parsed.temperature,
       fingerprintFallback: createRequestFingerprint(parsed.messages),
@@ -3304,6 +3344,7 @@ app.get('/admin/summary', async (request, reply) => {
     llm: llmSnapshot,
     models: buildCompatibleSurfaceModelIds(geminiApiSnapshot, 'chat-or-image'),
     modelCatalog: buildAppPickerModelCatalog(geminiApiSnapshot),
+    speech: { models: config.speech.modelIds, voices: SPEECH_VOICES, formats: SPEECH_FORMATS, queue: speechQueue.snapshot() },
     freeTierPolicy: {
       ...freeTierPolicyState,
       configured: config.freeTierPolicy,
@@ -3815,6 +3856,7 @@ app.post<{
     const options = buildSessionOptions({
       model: resolvedModel.model,
       allowedModelIds: resolvedModel.allowedModelIds,
+      nvidiaCandidateIds: resolvedModel.nvidiaCandidateIds,
       maxTokens: typeof body.maxTokens === 'number' ? body.maxTokens : undefined,
       temperature: typeof body.temperature === 'number' ? body.temperature : undefined,
       sessionNamespace: selectedApp.sessionNamespace,
@@ -4034,6 +4076,115 @@ app.post<{ Body: ChatCompletionsRequest }>('/v1/chat/completions', async (reques
 app.post<{ Body: ChatCompletionsRequest }>('/chat/completions', async (request, reply) =>
   handleChatCompletionsRequest(request, reply, 'gemrouter'),
 );
+
+function speechModelsForApp(client: ApiAppRecord): string[] {
+  return config.speech.modelIds.filter((model) => appStore.isModelAllowed(client, model));
+}
+
+app.get<{ Querystring: { gender?: string } }>('/tts/voices', async (request, reply) => {
+  const access = await ensureClientAccess(request, reply);
+  if (!access) return reply;
+  try {
+    const models = geminiApiLlm.speechModels(speechModelsForApp(access.app));
+    const gender = request.query.gender;
+    if (gender && gender !== 'female' && gender !== 'male') {
+      return sendError(reply, 400, { message: 'gender must be female or male.', code: 'invalid_speech_request', type: 'invalid_request_error' });
+    }
+    return { models, formats: SPEECH_FORMATS, voices: models.length ? SPEECH_VOICES.filter((voice) => !gender || voice.gender === gender) : [] };
+  } finally { access.release(); }
+});
+
+async function serveSpeech(request: FastifyRequest, reply: FastifyReply, client: ApiAppRecord): Promise<FastifyReply> {
+  let speech: ReturnType<typeof parseSpeechRequest>;
+  try {
+    speech = parseSpeechRequest(request.body, request.url.includes('/audio/speech') ? 'mp3' : 'wav');
+  } catch (error) {
+    return sendError(reply, 400, { message: (error as Error).message, code: 'invalid_speech_request', type: 'invalid_request_error' });
+  }
+  const granted = speechModelsForApp(client);
+  const requested = speech.model;
+  const preferred = requested === 'tts-1-hd' ? 'gemini-3.8-flash-tts'
+    : requested && requested !== 'tts-1' ? requested : undefined;
+  if (!config.speech.modelIds.length) {
+    return sendError(reply, 503, { message: 'Speech synthesis is disabled.', code: 'speech_unavailable', type: 'server_error' });
+  }
+  if (preferred && !config.speech.modelIds.includes(preferred)) {
+    return sendError(reply, 404, { message: 'Unknown speech model.', code: 'speech_model_not_available', type: 'invalid_request_error' });
+  }
+  if (preferred && !ensureModelAllowed(reply, client, preferred)) return reply;
+  if (!granted.length) {
+    return sendError(reply, 403, { message: 'No speech model is enabled for this app.', code: 'model_not_allowed', type: 'permission_error' });
+  }
+
+  const models = preferred ? [preferred, ...granted.filter((model) => model !== preferred)] : granted;
+  const model = models[0];
+  const abort = new AbortController();
+  const cancel = () => { if (!reply.raw.writableFinished) abort.abort(); };
+  const timeout = AbortSignal.timeout(Math.max(1, config.speech.timeoutMs - (Date.now() - getStartedAt(request))));
+  const signal = AbortSignal.any([abort.signal, timeout]);
+  // Keep the text and binary audio out of the interaction store.
+  const messages: LLMMessage[] = [{ role: 'user', content: `Speech synthesis · ${speech.input.length} characters` }];
+  const interaction = { request, route: request.url, appRecord: client, model, requestedModel: requested || model, messages };
+  request.raw.once('aborted', cancel);
+  reply.raw.once('close', cancel);
+  try {
+    const { result, audio } = await speechQueue.run(signal, async () => {
+      const result = await geminiApiLlm.speak(speech.input, speech.voice, models, signal);
+      try {
+        const audio = await encodeSpeech(result.wav, speech.format, speech.speed, config.speech.encoder, signal);
+        return { result, audio };
+      } catch {
+        signal.throwIfAborted();
+        throw new LLMProviderError('speech_encoding_failed', 'gemini-api', 'Could not encode the requested audio format.', { statusCode: 503 });
+      }
+    });
+    const response: Partial<LLMResponse> = {
+      provider: 'gemini-api', backend: 'gemini-api', backendModel: result.model, apiKeyId: result.keyId, quotaGroup: result.quotaGroup,
+      fallbackReason: result.model !== model ? result.attempts.at(-1)?.reason : undefined,
+      fallbackAttempts: result.attempts,
+    };
+    recordInteraction({ ...interaction, status: 'succeeded', statusCode: 200, response,
+      responseText: `${speech.voice} · ${speech.format} · ${audio.bytes.length} bytes`,
+      usage: { prompt_tokens: result.promptTokens, completion_tokens: result.completionTokens,
+        total_tokens: result.totalTokens ?? result.promptTokens + result.completionTokens } });
+    audit.write({ type: 'tts.completed', requestId: request.id, appId: client.id, route: request.url, model: result.model,
+      statusCode: 200, latencyMs: Date.now() - getStartedAt(request), details: { voice: speech.voice, format: speech.format, bytes: audio.bytes.length } });
+    reply.header('x-gemrouter-backend', 'gemini-api').header('x-gemrouter-backend-model', result.model)
+      .header('x-gemrouter-voice', speech.voice).header('x-gemrouter-quota-group', result.quotaGroup)
+      .header('cache-control', 'no-store');
+    if (response.fallbackReason) reply.header('x-gemrouter-fallback-reason', response.fallbackReason);
+    return reply.type(audio.mime).send(audio.bytes);
+  } catch (error) {
+    const http = timeout.aborted ? { statusCode: 504, type: 'server_error', code: 'speech_timeout', message: 'Speech request timed out.' }
+      : abort.signal.aborted ? { statusCode: 499, type: 'server_error', code: 'speech_cancelled', message: 'Speech request cancelled.' }
+      : mapLlmErrorToHttp(error);
+    recordInteraction({ ...interaction, status: 'failed', statusCode: http.statusCode, llmError: error, error: http.code });
+    audit.write({ type: 'tts.error', requestId: request.id, appId: client.id, route: request.url, model,
+      statusCode: http.statusCode, latencyMs: Date.now() - getStartedAt(request), details: { code: http.code } });
+    if (abort.signal.aborted) return reply;
+    if (http.code === 'speech_queue_full') reply.header('retry-after', '5');
+    return sendError(reply, http.statusCode, { message: http.message, code: http.code, type: http.statusCode === 429 ? 'rate_limit_error' : http.type });
+  } finally {
+    request.raw.removeListener('aborted', cancel);
+    reply.raw.removeListener('close', cancel);
+  }
+}
+
+const speechRoute = { bodyLimit: 32 * 1024 };
+for (const route of ['/tts', '/v1/audio/speech', '/audio/speech']) {
+  app.post(route, speechRoute, async (request, reply) => {
+    const access = await ensureClientAccess(request, reply);
+    if (!access) return reply;
+    try { return await serveSpeech(request, reply, access.app); }
+    finally { access.release(); }
+  });
+}
+app.post<{ Body: { appId?: string } }>('/admin/tts', speechRoute, async (request, reply) => {
+  if (!ensureAdminMutation(request, reply)) return reply;
+  const client = typeof request.body?.appId === 'string' ? appStore.findById(request.body.appId) : undefined;
+  if (!client || client.revokedAt) return sendError(reply, 404, { message: 'App not found.', code: 'app_not_found', type: 'invalid_request_error' });
+  return serveSpeech(request, reply, client);
+});
 
 // Embeddings: served by configured Google free-tier embedding models (with quota pooling)
 // and/or local Ollama embedding model when enabled.

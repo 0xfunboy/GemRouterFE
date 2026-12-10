@@ -89,6 +89,12 @@ Hydrogen leads the built-in Gemini chat chain, followed by `gemini-3.8-flash`. D
 | `GEMROUTER_NVIDIA_RACE_ENABLED`, `GEMROUTER_NVIDIA_RACE_HEDGE_DELAY_MS`, `GEMROUTER_NVIDIA_RACE_MAX_CANDIDATES` | NVIDIA tier race defaults of enabled, 8000 ms, 3 candidates. The outer router also uses the delay for eligible cross-provider hedges. |
 | `GEMROUTER_NVIDIA_FALLBACK_MODEL` | Defaults to `gemini-3.5-flash` for eligible downgrades from NVIDIA to Gemini. |
 
+### Gemini speech
+
+`GEMROUTER_TTS_MODELS` sets the speech model order. The default is Gemini 3.8 Flash Lite TTS, Gemini 3.8 Flash TTS, then Gemini 3.1 Flash TTS Preview. Speech uses the Gemini account catalog and quota ledger with model limits of 3 RPM, 10,000 TPM and 10 RPD per quota group by default. Per-group overrides follow the existing Gemini policy.
+
+`GEMROUTER_TTS_MAX_CONCURRENT` and `GEMROUTER_TTS_MAX_QUEUED` default to 2 active and 24 waiting requests. `GEMROUTER_TTS_TIMEOUT_MS` defaults to 60,000 ms and includes time spent in the queue. Use `GEMROUTER_TTS_FFMPEG` to point to a compatible ffmpeg executable with Opus and MP3 encoding. WAV at normal speed can be served directly.
+
 ### Ollama
 
 The inventory-backed provider reads `GEMROUTER_OLLAMA_INVENTORY_PATH` (default `ollama-model-inventory.json`). Use `GEMROUTER_OLLAMA_ENABLED` to control routing and `GEMROUTER_OLLAMA_MODELS` for the configured list. `GEMROUTER_OLLAMA_EXCLUDE_CLOUD_MODELS` defaults to true and `GEMROUTER_OLLAMA_MIN_PARAMETER_SCORE` to zero. Requests use `GEMROUTER_OLLAMA_TIMEOUT_MS` (default 120000). The streaming implementation buffers the response.

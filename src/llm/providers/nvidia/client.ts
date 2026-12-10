@@ -168,6 +168,10 @@ export function createNvidiaClient(config: NvidiaProviderConfig): NvidiaClient {
   function resolveCandidates(opts?: LLMOptions): { candidates: string[]; requested: string; raceEligible: boolean } {
     const requested = normalizeModel(opts?.model);
     const now = new Date();
+    if (opts?.nvidiaCandidateIds) {
+      const pool = opts.nvidiaCandidateIds.filter((model) => catalog.get(model)?.enabled === true);
+      return { candidates: scoreboard.rank(pool, now), requested: requested || 'nvidia-auto', raceEligible: true };
+    }
 
     const tierAlias = isNvidiaTierAlias(requested) ? requested.slice('nvidia-'.length) : null;
     if (!requested || tierAlias || (!requested.includes('/') && !aliasIndex.has(requested) && opts?.tier)) {

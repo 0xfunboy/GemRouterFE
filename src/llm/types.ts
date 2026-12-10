@@ -26,6 +26,8 @@ export interface LLMFallbackAttempt {
 }
 
 export interface LLMOptions {
+  /** Scope an economy request to these exact NVIDIA catalog IDs. */
+  nvidiaCandidateIds?: string[];
   /** Trusted app policy; never copied wholesale from request JSON. */
   codex?: {
     enabled: boolean;
