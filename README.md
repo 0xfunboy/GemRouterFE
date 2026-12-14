@@ -1,6 +1,6 @@
 # GemRouter
 
-GemRouter is a self-hosted HTTP gateway for applications that share access to AI providers. Each application gets its own API key and model permissions. The gateway chooses an eligible provider account, tracks local quota usage and can move a text request to another permitted model when the first one is busy. Operators manage accounts, app keys, routing and usage from the built-in dashboard.
+GemRouter is a self-hosted HTTP gateway for Gemini, NVIDIA NIM, Codex and Ollama. Give each application its own key and model permissions, then manage provider accounts, fallback order and local quota estimates from the built-in dashboard.
 
 An OpenAI-compatible client can use `/v1/chat/completions` or `/v1/responses`. The root chat endpoints and the Ollama-compatible routes serve other clients. These interfaces implement a subset of the upstream APIs. For example, use plain text for Gemini chat, use a dedicated endpoint for vision, and expect Gemini and Codex chat streaming to deliver buffered text. [Client API and examples](docs/api.md)
 
@@ -41,7 +41,13 @@ curl -sS -i http://127.0.0.1:4024/v1/chat/completions \
   -d '{"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":128}'
 ```
 
-Check the HTTP status and `x-gemrouter-backend-model` to see which model served the reply. For clients that take an OpenAI base URL, use `http://127.0.0.1:4024/v1`. The operator dashboard is at `/admin`. [Installation and initial configuration](docs/setup.md)
+For clients that take an OpenAI base URL, use `http://127.0.0.1:4024/v1`. The operator dashboard is at `/admin`. [Installation and initial configuration](docs/setup.md)
+
+### Which model answered?
+
+Check the HTTP status and returned model first. When present, `x-gemrouter-backend` identifies the provider and `x-gemrouter-backend-model` identifies the upstream model. If the request took another route, look for `x-gemrouter-fallback-from` and `x-gemrouter-fallback-reason`.
+
+A provider pin can still allow a different model from the same provider. For example, a Gemini request can move from Hydrogen to Flash when the app has both grants and the configured policy allows fallback. [Routing rules and exceptions](docs/routing.md)
 
 ## Models and routing
 
