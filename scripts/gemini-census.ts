@@ -42,7 +42,7 @@ await Promise.all(Array.from({ length: Math.min(2, keys.length) }, async () => {
         try {
           const response = await fetch(`http://127.0.0.1:${config.port}/admin/provider/gemini-api/accounts/probe-model`, {
             method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${config.adminToken}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ accountId: key.id, model }), signal: AbortSignal.timeout(45_000),
+            body: JSON.stringify({ accountId: key.id, model }), signal: AbortSignal.timeout(90_000),
           });
           const payload = await response.json() as { ok?: boolean; status?: number; access?: string; ms?: number; tokens?: number };
           if (!response.ok || !payload.ok) process.exitCode = 1;

@@ -30,7 +30,7 @@ writeFileSync('.env', [
   'GEMROUTER_ADMIN_TOKEN=' + token(),
   'GEMROUTER_BOOTSTRAP_API_KEY=' + token(),
   'GEMROUTER_BOOTSTRAP_MODEL_ACCESS=custom',
-  'GEMROUTER_BOOTSTRAP_ALLOWED_MODELS=gemini-4-hydrogen,gemini-3.8-flash',
+  'GEMROUTER_BOOTSTRAP_ALLOWED_MODELS=gemini-4-helium,gemini-4-hydrogen,gemini-3.8-flash',
   'GEMROUTER_GEMINI_API_ENABLED=true',
   'GEMROUTER_GEMINI_API_ACCOUNTS_PATH=data/gemini-api-accounts.json',
   ''
@@ -87,5 +87,6 @@ An HTTP 200 from `/health` verifies the listener. Seeing a model in the client c
 ## Other deployment paths
 
 - For a supervised service, tunnel, backups and upgrades, follow [Operations](operations.md).
+- Configure [Gemini Vision, Live and Decisions](desktop.md) for a desktop assistant.
 - Enable local Ollama for dedicated vision or embeddings, or configure the NVIDIA and Agnes providers using the [configuration reference](configuration.md).
 - The focused [Gemini account census](gemini-account-census.md) distinguishes model discovery from verified inference and supports a bounded probe plan. `pnpm test` runs the repository test suite. The general `pnpm smoke` script targets a running server, makes live chat and image calls and exercises optional compatibility surfaces. Set `API_BASE` explicitly when running it against a selected installation.

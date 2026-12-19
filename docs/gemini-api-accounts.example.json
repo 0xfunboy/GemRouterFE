@@ -8,15 +8,22 @@
     "priority": 100,
     "enabled": true,
     "models": [
+      "gemini-4-helium",
       "gemini-4-hydrogen",
       "gemini-3.8-flash",
       "gemini-3.7-flash",
       "gemini-3.5-flash-lite",
       "gemma-4-31b-it",
+      "gemini-4-live",
+      "gemini-3.8-live",
+      "gemini-2.5-flash-native-audio-latest",
+      "gemini-decision-2",
       "gemini-decision-1"
     ],
     "limits": {
+      "gemini-4-helium": { "rpm": 5, "tpm": 250000, "rpd": 20 },
       "gemini-4-hydrogen": { "rpm": 5, "tpm": 250000, "rpd": 20 },
+      "gemini-decision-2": { "rpm": 200, "tpm": 50000, "rpd": 10000 },
       "gemini-decision-1": { "rpm": 200, "tpm": 50000, "rpd": 10000 },
       "gemini-3.8-flash": { "rpm": 5, "tpm": 250000, "rpd": 20 },
       "gemini-3.7-flash": { "rpm": 5, "tpm": 250000, "rpd": 20 },

@@ -36,11 +36,12 @@ describe('frontend model performance ordering', () => {
     assert.match(shell, /listed; inference access not verified/);
     assert.match(shell, /excluded from routing/);
   });
-  it('ranks Hydrogen before Gemini 3.8 and the older Flash generations', () => {
+  it('ranks Helium ahead of Hydrogen, Gemini 3.8 and the older Flash generations', () => {
     const orderSource = shell.match(/const MODEL_POWER_ORDER = \[([\s\S]*?)\];/)?.[1] ?? '';
     const order = [...orderSource.matchAll(/'([^']+)'/g)].map((match) => match[1]);
 
-    assert.deepEqual(order.slice(0, 5), [
+    assert.deepEqual(order.slice(0, 6), [
+      'gemini-4-helium',
       'gemini-4-hydrogen',
       'gemini-3.8-flash',
       'gemini-3.7-flash',

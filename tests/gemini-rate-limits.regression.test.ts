@@ -5,6 +5,11 @@ import { GEMINI_API_TIER1_LIMITS } from '../src/llm/providers/gemini-api/rateLim
 
 describe('Gemini API configured project quotas', () => {
   const expected = {
+    'gemini-4-helium': { rpm: 5, tpm: 250_000, rpd: 20 },
+    'gemini-decision-2': { rpm: 200, tpm: 50_000, rpd: 10_000 },
+    'gemini-4-live': { rpm: null, tpm: 65_000, rpd: null },
+    'gemini-3.8-live': { rpm: null, tpm: 65_000, rpd: null },
+    'gemini-2.5-flash-native-audio-latest': { rpm: null, tpm: 1_000_000, rpd: null },
     'gemini-4-hydrogen': { rpm: 5, tpm: 250_000, rpd: 20 },
     'gemini-3.6-flash': { rpm: 5, tpm: 250_000, rpd: 20 },
     'gemini-3.1-flash-lite': { rpm: 15, tpm: 250_000, rpd: 500 },

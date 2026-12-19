@@ -3,6 +3,14 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+export function interactionFamily(route: string): 'vision' | 'decision' | 'standard' {
+  const path = route.split('?')[0];
+  if (path === '/v1beta/decisions') return 'decision';
+  if (['/vision', '/v1/vision', '/live'].includes(path) || path.startsWith('/ws/')
+    || /^\/v1beta\/models\/[^/]+:(?:streamGenerateContent|generateContent)$/.test(path)) return 'vision';
+  return 'standard';
+}
+
 interface UsageSummary {
   prompt_tokens: number;
   completion_tokens: number;
@@ -274,7 +282,7 @@ export class InteractionStore {
     };
   }
 
-  summary(limit = 50): {
+  summary(limit = 50, filters: { family?: string; appId?: string } = {}): {
     totals: {
       requests: number;
       succeeded: number;
@@ -320,7 +328,11 @@ export class InteractionStore {
     let latencySamples = 0;
     let latencyTotal = 0;
 
+    const recent: InteractionRecord[] = [];
     for (const record of this.state.interactions) {
+      if (filters.appId && filters.appId !== 'all' && filters.appId !== record.appId) continue;
+      if (filters.family && filters.family !== 'all' && filters.family !== interactionFamily(record.route)) continue;
+      if (recent.length < Math.max(1, limit)) recent.push(record);
       totals.requests += 1;
       if (record.status === 'succeeded') totals.succeeded += 1;
       if (record.status === 'failed') totals.failed += 1;
@@ -368,7 +380,7 @@ export class InteractionStore {
       byApp: [...byApp.values()]
         .map((entry) => ({ ...entry, totalTokens: entry.usageUnavailableRequests > 0 ? null : entry.totalTokens }))
         .sort((left, right) => right.requests - left.requests),
-      recent: this.list(limit),
+      recent,
     };
   }
 

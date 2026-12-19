@@ -1,6 +1,6 @@
 # GemRouter
 
-GemRouter is a self-hosted HTTP gateway for Gemini, NVIDIA NIM, Codex and Ollama. Give each application its own key and model permissions, then manage provider accounts, fallback order and local quota estimates from the built-in dashboard.
+GemRouter is a self-hosted HTTP and WebSocket gateway for Gemini, NVIDIA NIM, Codex and Ollama. Give each application its own key and model permissions, then manage provider accounts, fallback order and local quota estimates from the built-in dashboard.
 
 An OpenAI-compatible client can use `/v1/chat/completions` or `/v1/responses`. The root chat endpoints and the Ollama-compatible routes serve other clients. These interfaces implement a subset of the upstream APIs. For example, use plain text for Gemini chat, use a dedicated endpoint for vision, and expect Gemini and Codex chat streaming to deliver buffered text. [Client API and examples](docs/api.md)
 
@@ -47,16 +47,18 @@ For clients that take an OpenAI base URL, use `http://127.0.0.1:4024/v1`. The op
 
 Check the HTTP status and returned model first. When present, `x-gemrouter-backend` identifies the provider and `x-gemrouter-backend-model` identifies the upstream model. If the request took another route, look for `x-gemrouter-fallback-from` and `x-gemrouter-fallback-reason`.
 
-A provider pin can still allow a different model from the same provider. For example, a Gemini request can move from Hydrogen to Flash when the app has both grants and the configured policy allows fallback. [Routing rules and exceptions](docs/routing.md)
+A provider pin can still allow a different model from the same provider. For example, a Gemini request can move from Helium to Hydrogen when the app has both grants and the configured policy allows fallback. [Routing rules and exceptions](docs/routing.md)
 
 ## Models and routing
 
 | Workload | Entry point | Routing behavior |
 |---|---|---|
-| Text chat | `POST /v1/chat/completions`, `POST /v1/responses` | The built-in default is `gemini-4-hydrogen`. With both models enabled and permitted, busy Hydrogen can fall back to `gemini-3.8-flash`. Requests for a particular model start with that model when eligible. |
-| Classification and scoring | `POST /v1beta/decisions` | Requires the `gemini-decision-1` grant. Returns typed answers and usage. Accepts text and inline media. |
+| Text chat | `POST /v1/chat/completions`, `POST /v1/responses` | The default chain starts with `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8-flash` and skips models outside the app’s policy. Requests for a particular model start with that model when eligible. |
+| Screen analysis and grounding | `POST /v1/vision` or native Gemini `generateContent` and `streamGenerateContent` | Grant models under **Vision** per app. Flash Lite uses the Lite chain for images and transcription. Computer Use falls back from 3.5 Flash Lite to Robotics ER 2 when granted. |
+| Live audio and screen input | WebSocket `/live` | Grant Live models under **Vision**. Account and model fallback are available during setup. |
+| Classification and scoring | `POST /v1beta/decisions` | Grant `gemini-decision-2` or `gemini-decision-1` under **Decision**. Returns typed answers and usage for text or inline media. |
 | Optional text providers | Chat endpoints | NVIDIA NIM, configured Ollama servers and Codex each have their own routing rules. Codex requires provider enablement, a signed-in account and an app grant. |
-| Images, video, vision, embeddings | Dedicated endpoints | Availability depends on the configured provider. Vision and embeddings use local Ollama. Agnes can serve image and video generation. |
+| Images, video and embeddings | Dedicated endpoints | Availability depends on the configured provider. Gemini and local Ollama can serve embeddings. Local Ollama can also serve vision. Agnes can serve image and video generation. |
 
 Gemini admission is tracked per **quota group and model**. Put keys from the same Google project in the same group. A catalog entry confirms that the provider lists a model. A successful inference also verifies that the project could use it at the time of the test. For billing and current project limits, consult the provider. Local counters and dashboard token estimates serve operational monitoring. [Routing and quota](docs/routing.md) · [Google rate limits](https://aistudio.google.com/docs/rate-limits)
 
@@ -64,6 +66,7 @@ Gemini admission is tracked per **quota group and model**. Put keys from the sam
 
 | Task | Guide |
 |---|---|
+| Configure a desktop assistant and inspect Vision and Decision quotas | [Vision, Live and Decisions](docs/desktop.md) |
 | Integrate an application, interpret fallback headers or handle errors | [Client API](docs/api.md) |
 | Set up a new installation or choose configuration values | [Setup](docs/setup.md) · [Configuration](docs/configuration.md) |
 | Understand model selection, account discovery and quota accounting | [Routing](docs/routing.md) · [Architecture and workflow, in Italian](docs/architecture-workflow.md) |

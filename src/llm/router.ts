@@ -1,5 +1,6 @@
 import { LLMHedgeCancelled, LLMProviderError } from './errors.js';
 import { isNvidiaTierAlias } from './providers/nvidia/naming.js';
+import { isGemini4ReasoningModel } from '../lib/models.js';
 import { isCodexRequest } from '../codex/models.js';
 import type {
   LLMBackendId,
@@ -108,9 +109,9 @@ function normalizedAllowedModels(opts?: LLMOptions): Set<string> | null {
   return new Set(opts.allowedModelIds.map(normalizedModel).filter(Boolean));
 }
 
-function allowsHydrogenNvidiaAutoFallback(opts?: LLMOptions): boolean {
+function allowsGemini4NvidiaAutoFallback(opts?: LLMOptions): boolean {
   return (opts?.backendPreference ?? 'auto') === 'auto'
-    && normalizedModel(opts?.model) === 'gemini-4-hydrogen'
+    && isGemini4ReasoningModel(normalizedModel(opts?.model))
     && normalizedAllowedModels(opts)?.has('nvidia-auto') === true;
 }
 
@@ -122,9 +123,9 @@ function resolveCrossBackendNvidiaHedge(
   if ((opts?.backendPreference ?? 'auto') !== 'auto') return null;
   if (sequence[0] !== 'gemini-api' || !config.backendOrder.includes('nvidia')) return null;
   const model = normalizedModel(opts?.model);
-  // Hydrogen can take tens of seconds. Give its Gemini downgrade chain first use
+  // Gemini 4 can take tens of seconds. Give its Gemini downgrade chain first use
   // of the deadline before any authorized cross-provider fallback.
-  if (model === 'gemini-4-hydrogen') return null;
+  if (isGemini4ReasoningModel(model)) return null;
   const textGeminiModel = /^(gemini|gemma)-/.test(model)
     && !/(?:embedding|image|audio|tts|live|veo)/.test(model);
   if (!textGeminiModel || config.strictModelIds?.includes(model)) return null;
@@ -248,9 +249,9 @@ function resolveBackendSequence(config: LLMRouterConfig, opts?: LLMOptions): LLM
       ? ['nvidia', 'gemini-api']
       : ['nvidia'];
   }
-  // Models outside the NVIDIA catalog never spill into nvidia: a Gemini 429 must
-  // surface as a 429, and namespaced Ollama ids ("ns/model") stay on their backend.
-  const order = nvidiaCanServe || allowsHydrogenNvidiaAutoFallback(opts)
+  // For Gemini 4, an app can authorize sequential NVIDIA fallback via nvidia-auto.
+  // Otherwise the requested ID must be in the NVIDIA catalog for sequential dispatch.
+  const order = nvidiaCanServe || allowsGemini4NvidiaAutoFallback(opts)
     ? rawOrder : rawOrder.filter((backend) => backend !== 'nvidia');
   if (isGeminiModel) {
     return [
@@ -331,7 +332,7 @@ export function createLlmRouter(
   // Gemini fallback model for their attempt (the response keeps the real model used).
   function optsForBackend(backend: LLMBackendId, opts: LLMOptions): LLMOptions {
     if (backend === 'nvidia' && opts.nvidiaCandidateIds) return { ...opts, model: 'nvidia-auto' };
-    if (backend === 'nvidia' && allowsHydrogenNvidiaAutoFallback(opts)) {
+    if (backend === 'nvidia' && allowsGemini4NvidiaAutoFallback(opts)) {
       return { ...opts, model: 'nvidia-auto' };
     }
     if (backend === 'gemini-api' && isCodexRequest(String(opts.model ?? ''))) {

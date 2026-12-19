@@ -1,5 +1,6 @@
 // Built-in text order: general models first; use the specialized robotics model last.
 export const DEFAULT_DIRECT_MODEL_IDS = [
+  'gemini-4-helium',
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.7-flash',
@@ -12,6 +13,16 @@ export const DEFAULT_DIRECT_MODEL_IDS = [
   'gemma-4-26b-a4b-it',
   'gemini-robotics-er-2-preview',
 ] as const;
+
+export const GEMINI_LIVE_MODELS = [
+  'gemini-4-live',
+  'gemini-3.8-live',
+  'gemini-2.5-flash-native-audio-latest',
+] as const;
+
+export function isGemini4ReasoningModel(model: string | undefined): boolean {
+  return model === 'gemini-4-helium' || model === 'gemini-4-hydrogen';
+}
 
 export const DEFAULT_FREE_TIER_TEXT_MODEL_IDS = DEFAULT_DIRECT_MODEL_IDS;
 

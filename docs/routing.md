@@ -5,17 +5,18 @@ Use this guide to choose a model policy, understand which provider handled a req
 ## How a text request is resolved
 
 1. GemRouter authenticates the app and derives the allowed models from its access policy. A GPT request additionally requires the app’s Codex grant. An explicit Decision model on a chat route returns HTTP 400 with the native Decisions endpoint.
-2. Chat and Responses requests that omit `model` start with the first configured text fallback (by default `gemini-4-hydrogen`). An allowed, configured model ID starts with that model. For an unsupported or unauthorized ordinary text model, the resolver selects the first entry in the configured fallback list that the app may use. An app with no eligible text model receives HTTP 403.
-3. Gemini tries an authorized explicit model first, then walks the configured text fallback list in order, skipping duplicates and ineligible candidates. POLTrack uses the same order, but spends at most one upstream attempt per model. The default order is Hydrogen → Flash 3.8 → 3.7 → 3.6 → 3.5 → 3 Flash Preview → 3.5 Flash Lite → 3.1 Flash Lite → Gemma 4 31B → Gemma 4 26B → Robotics ER. Attempt and time limits can end the chain before its tail is reached. With the default catalog and access to both models, Hydrogen falls back first to `gemini-3.8-flash`. The admin model editor persists the ordered text list to `data/model-config.json`. Models named in `GEMROUTER_GEMINI_API_STRICT_MODELS` are constrained to the requested model on the Gemini path and suppress cross-provider fallback in automatic routing.
+2. Chat and Responses requests that omit `model` start with the first configured text fallback (by default `gemini-4-helium`). An allowed, configured model ID starts with that model. For an unsupported or unauthorized ordinary text model, the resolver selects the first entry in the configured fallback list that the app may use. An app with no eligible text model receives HTTP 403.
+3. Gemini tries an authorized explicit model first, then walks the configured text fallback list in order, skipping duplicates and ineligible candidates. POLTrack uses the same order, but spends at most one upstream attempt per model. The default order is Helium → Hydrogen → Flash 3.8 → 3.7 → 3.6 → 3.5 → 3 Flash Preview → 3.5 Flash Lite → 3.1 Flash Lite → Gemma 4 31B → Gemma 4 26B → Robotics ER. Attempt and time limits can end the chain before its tail is reached. For a Helium request, overload on Helium and then on Hydrogen leads to Flash 3.8 when all three models are enabled. The admin model editor persists the ordered text list to `data/model-config.json`. Models named in `GEMROUTER_GEMINI_API_STRICT_MODELS` are constrained to the requested model on the Gemini path and suppress cross-provider fallback in automatic routing.
 4. Check the returned model and, when present, `x-gemrouter-backend`, `x-gemrouter-backend-model`, `x-gemrouter-fallback-from` and `x-gemrouter-fallback-reason`. A Google alias can return a different upstream model version. Buffered streaming and failure after stream headers have been sent can limit the metadata available to a client.
 
 | Request | Automatic provider selection |
 |---|---|
-| Gemini or Gemma text | Gemini API first. Hydrogen gets the Gemini downgrade chain before a permitted sequential NVIDIA fallback. For other eligible text models, an authorized NVIDIA candidate can race a slow Gemini request after `GEMROUTER_NVIDIA_RACE_HEDGE_DELAY_MS` (default 8 seconds). |
+| Gemini or Gemma text | Gemini API first. Helium and Hydrogen use the Gemini fallback chain before a permitted sequential NVIDIA fallback. For other eligible text models, an authorized NVIDIA candidate can race a slow Gemini request after `GEMROUTER_NVIDIA_RACE_HEDGE_DELAY_MS` (default 8 seconds). |
 | Configured NVIDIA model or tier alias | NVIDIA first. An eligible failure can use the configured Gemini fallback when permitted. The admin catalog controls the available NVIDIA models and aliases. |
 | GPT text | Codex checks the app grant, exact model and thinking level. A depleted quota can trigger account fallback and then an authorized Gemini fallback, according to the separate app settings. |
 | Ollama catalog model | The configured Ollama router takes precedence for ordinary Ollama names. The separate local Ollama embeddings and vision endpoints use their own client. |
-| `gemini-decision-1` | `POST /v1beta/decisions` evaluates typed questions. Eligible account retries stay within Decision 1. The result includes answers and Google-reported usage when available. |
+| Vision and Live | [Dedicated requests](desktop.md) use the app’s `visionModels`. A screen request starting on Flash Lite can only fall back to another authorized Lite model. Live sessions can change account or model during setup. |
+| `gemini-decision-2` and `gemini-decision-1` | `POST /v1beta/decisions` evaluates typed questions using the app’s `decisionModels`. The result includes answers and Google-reported usage when available. |
 
 For a provider pin, send `x-gemrouter-backend` with `gemini-api`, `nvidia` or `codex`. The default is `auto`. A provider pin disables switching to another provider. The Gemini client can still try other authorized Gemini models unless the requested model is strict. [Router](../src/llm/router.ts) · [Gemini model selection](../src/llm/providers/gemini-api/client.ts) · [Codex policy](codex-account.md)
 
@@ -37,14 +38,18 @@ The `tier` field is metadata. A built-in limit can be overridden per model by `G
 
 | Model | Built-in requests/min | Input tokens/min | Requests/day |
 |---|---:|---:|---:|
+| `gemini-4-helium` | 5 | 250,000 | 20 |
 | `gemini-4-hydrogen` | 5 | 250,000 | 20 |
+| `gemini-4-live`, `gemini-3.8-live` (each) | Uncapped | 65,000 | Uncapped |
+| `gemini-2.5-flash-native-audio-latest` | Uncapped | 1,000,000 | Uncapped |
+| `gemini-decision-2` | 200 | 50,000 | 10,000 |
 | `gemini-decision-1` | 200 | 50,000 | 10,000 |
 
-These are local admission settings. An operator can adjust them to the project’s actual quota. [Built-in limits](../src/llm/providers/gemini-api/rateLimits.ts)
+These are local admission settings. A Live model with uncapped RPM and RPD still has a TPM budget. Vision and chat share the same group and model counters. Upstream service limits always apply. An operator can adjust them to the project’s actual quota. [Built-in limits](../src/llm/providers/gemini-api/rateLimits.ts)
 
 ## What happens under load
 
-The key pool filters disabled keys, unavailable models and exhausted groups. Higher account priority wins. For equal priorities, remaining RPM, TPM and RPD capacity, recent errors, least recent use and configuration order determine the next key. A normal Gemini text call has a shared budget of up to six upstream attempts. One model can use up to three keys, subject to a tighter limit on some fallback candidates. Short local waits, inference attempts and retries share the request deadline.
+The key pool filters disabled keys, unavailable models and exhausted groups. Higher account priority wins. For equal priorities, remaining RPM, TPM and RPD capacity, recent errors, least recent use and configuration order determine the next key. A normal Gemini text call has a shared budget of up to six upstream attempts. One model can use up to three keys, subject to a tighter limit on some fallback candidates. Short local waits, inference attempts and retries share the request deadline. With later candidates available, each Helium or Hydrogen attempt gets up to half of the remaining budget, capped at 45 seconds and the provider timeout.
 
 | Signal | Scheduler behavior |
 |---|---|

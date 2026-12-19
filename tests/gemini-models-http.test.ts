@@ -10,7 +10,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const decision = 'gemini-decision-1', hydrogen = 'gemini-4-hydrogen', flash = 'gemini-3.8-flash';
+const decision2 = 'gemini-decision-2', decision = 'gemini-decision-1', hydrogen = 'gemini-4-hydrogen', flash = 'gemini-3.8-flash';
 const embeddingModels = ['gemini-embedding-2', 'gemini-embedding-001'];
 
 test('Gemini HTTP routes enforce per-app access, track decision usage and downgrade Hydrogen on overload', { timeout: 45_000 }, async (t) => {
@@ -27,8 +27,8 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
     };
     if (req.headers['x-goog-api-key'] !== fixtureKey && url.searchParams.get('key') !== fixtureKey) return payload(401, {});
     if (url.pathname === '/v1beta/models') {
-      return payload(200, { models: [decision, hydrogen, flash, ...embeddingModels].map((id) => ({ name: 'models/' + id,
-        supportedGenerationMethods: [embeddingModels.includes(id) ? 'embedContent' : id === decision ? 'createDecision' : 'generateContent'] })) });
+      return payload(200, { models: [decision2, decision, hydrogen, flash, ...embeddingModels].map((id) => ({ name: 'models/' + id,
+        supportedGenerationMethods: [embeddingModels.includes(id) ? 'embedContent' : [decision2, decision].includes(id) ? 'createDecision' : 'generateContent'] })) });
     }
     calls.push(url.pathname);
     const embeddingModel = embeddingModels.find((id) => url.pathname === '/v1beta/models/' + id + ':embedContent');
@@ -40,9 +40,19 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
       assert.equal(body.outputDimensionality, 3072);
       return payload(200, { embedding: { values: Array(3072).fill(0.1) } });
     }
-    if (url.pathname === '/v1beta/decisions') return payload(200, {
+    if (url.pathname === '/v1beta/models/' + flash + ':streamGenerateContent') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\ndata: {"usageMetadata":{"promptTokenCount":8,"totalTokenCount":9}}\n\n');
+      return;
+    }
+    if (url.pathname === '/v1beta/decisions') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      if (JSON.parse(raw).model === decision2) return payload(503, { error: { status: 'UNAVAILABLE', message: 'High demand' } });
+      return payload(200, {
       answers: { red: { type: 'noul', noul: 0.99, confidence: 0.99 } }, usage: { total_input_tokens: 73, total_output_tokens: 0, total_tokens: 73 },
-    });
+      });
+    }
     if (url.pathname === '/v1beta/models/' + hydrogen + ':generateContent' && busy) {
       return payload(503, { error: { status: 'UNAVAILABLE', message: 'Model is overloaded.' } });
     }
@@ -57,8 +67,9 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
   const server = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, DOTENV_CONFIG_PATH: path.join(dir, 'no-env'), HOST: '127.0.0.1', PORT: '0',
       GEMROUTER_ROOT_DIR: dir, GEMROUTER_CODEX_ENABLED: 'false', GEMROUTER_CODEX_PRIVATE_DIR: path.join(dir, 'private'),
+      GEMROUTER_GEMINI_API_LIMITS_JSON: JSON.stringify({ [flash]: { rpm: 6, tpm: 250000, rpd: 20 } }),
       GEMROUTER_GEMINI_API_BASE_URL: 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port,
-      GEMROUTER_GEMINI_API_ACCOUNT_MODELS_REFRESH_MS: '0', GEMROUTER_GEMINI_API_KEYS_JSON: JSON.stringify([{ id: 'fixture', key: fixtureKey, models: [decision, hydrogen, flash, ...embeddingModels] }]),
+      GEMROUTER_GEMINI_API_ACCOUNT_MODELS_REFRESH_MS: '0', GEMROUTER_GEMINI_API_KEYS_JSON: JSON.stringify([{ id: 'fixture', key: fixtureKey, models: [decision2, decision, hydrogen, flash, ...embeddingModels] }]),
       GEMROUTER_ADMIN_TOKEN: admin, GEMROUTER_BOOTSTRAP_API_KEY: restricted, GEMROUTER_BOOTSTRAP_MODEL_ACCESS: 'custom',
       GEMROUTER_BOOTSTRAP_ALLOWED_MODELS: flash, GEMROUTER_FREE_TIER_TEXT_MODELS: [hydrogen, flash].join(','),
       GEMROUTER_TEXT_FALLBACK_MODELS: [hydrogen, flash].join(',') },
@@ -88,11 +99,11 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
   const create = async (name: string, models?: string[]) => {
-    const result = await call('/admin/apps', admin, { name, modelAccess: models ? 'custom' : 'all', allowedModels: models });
+    const result = await call('/admin/apps', admin, { name, modelAccess: models ? 'custom' : 'all', allowedModels: models, decisionModels: [decision] });
     assert.equal(result.status, 201, await result.clone().text());
     return (await result.json()).apiKey as string;
   };
-  const all = await create('all-models'), explicit = await create('decision-only', [decision]);
+  const all = await create('all-models'), explicit = await create('decision-only', []);
   const request = { model: decision, input: 'A red hat.', questions: { red: { type: 'noul', instructions: 'Is it red?' } } };
   const chat = { messages: [{ role: 'user', content: 'Reply OK.' }] };
   assert.equal((await call('/v1beta/decisions', undefined, request)).status, 401);
@@ -170,4 +181,39 @@ test('Gemini HTTP routes enforce per-app access, track decision usage and downgr
   const beforeFailure = calls.length;
   assert.equal((await call('/v1/embeddings', restricted, { model: embeddingModels[0], input: 'hello' })).status, 503);
   assert.ok(calls.slice(beforeFailure).every((route) => route.includes(embeddingModels[0])), 'embedding failures must never silently change vector spaces');
+
+  const mediaResponse = await call('/admin/apps', admin, { name: 'media', modelAccess: 'custom',
+    visionModels: [hydrogen, flash], decisionModels: [decision2, decision] });
+  const { apiKey: media, app: mediaApp } = await mediaResponse.json();
+  assert.ok(media);
+  const inline = { contents: [{ parts: [{ text: 'do not persist this prompt' }, { inline_data: { mime_type: 'image/png', data: 'AAAA' } }] }] };
+  const nativeCall = (action: string, value: unknown) => fetch(origin + '/v1beta/models/' + action, {
+    method: 'POST', headers: { 'x-goog-api-key': media, 'content-type': 'application/json' }, body: JSON.stringify(value),
+  });
+  const ungranted = (await (await call('/admin/apps', admin, { name: 'standard', modelAccess: 'all' })).json()).apiKey;
+  assert.equal((await call('/v1beta/decisions', ungranted, request)).status, 403);
+  assert.equal((await call(generate(flash), ungranted, inline)).status, 403);
+  assert.equal((await call('/v1/chat/completions', media, chat)).status, 403);
+  assert.equal((await nativeCall(flash + ':generateContent', { ...inline, cachedContent: 'files/unrelated' })).status, 400);
+  const publicMedia = (await (await call('/v1beta/models', media)).json()).models;
+  assert.equal(publicMedia.length, 4);
+  const native = await nativeCall(hydrogen + ':generateContent', inline);
+  assert.equal(native.status, 200);
+  assert.equal(native.headers.get('x-gemrouter-backend-model'), flash);
+  const sse = await nativeCall(flash + ':streamGenerateContent?alt=sse', inline);
+  assert.equal(sse.status, 200);
+  assert.match(await sse.text(), /data: .*ok.*\n\ndata: .*usageMetadata/);
+  const compatible = await call('/vision', media, { model: flash, ...chat });
+  assert.equal(compatible.status, 200, await compatible.clone().text());
+  assert.equal((await compatible.json()).choices[0].message.content, 'OK');
+  const decisionFallback = await call('/v1beta/decisions', media, { ...request, model: decision2 });
+  assert.equal(decisionFallback.status, 200);
+  assert.equal(decisionFallback.headers.get('x-gemrouter-backend-model'), decision);
+  for (const [family, count] of [['vision', 4], ['decision', 1]]) {
+    const report = await (await call('/admin/interactions?family=' + family + '&appId=' + mediaApp.id, admin)).json();
+    assert.equal(report.totals.requests, count);
+    assert.equal(report.byApp.length, 1);
+    assert.equal(report.recent.length, count);
+    assert.ok(!JSON.stringify(report).includes('do not persist'));
+  }
 });

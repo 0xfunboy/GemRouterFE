@@ -12,11 +12,13 @@ import {
   DEFAULT_FREE_TIER_TEXT_MODEL_IDS,
   DEFAULT_TEXT_FALLBACK_MODEL_IDS,
   filterRetiredGeminiModelIds,
+  isGeminiLiveModelId,
+  isGeminiNativeAudioModelId,
   isRetiredGeminiModelId,
 } from './lib/models.js';
 import type { LLMBackendId, ModelTier } from './llm/types.js';
 import { GEMINI_API_TIER1_LIMITS } from './llm/providers/gemini-api/rateLimits.js';
-import { GEMINI_DECISION_MODEL } from './llm/providers/gemini-api/decisions.js';
+import { GEMINI_DECISION_MODELS } from './llm/providers/gemini-api/decisions.js';
 import type { GeminiApiKeyConfig, GeminiApiProviderConfig, GeminiApiRateLimit } from './llm/providers/gemini-api/types.js';
 import type { NvidiaModelConfig, NvidiaProviderConfig } from './llm/providers/nvidia/types.js';
 import type { OllamaRouterConfig } from './llm/providers/ollama/client.js';
@@ -405,11 +407,15 @@ export function loadConfig(
   const ollamaExcludeCloudModels = readBoolean(env, true, 'GEMROUTER_OLLAMA_EXCLUDE_CLOUD_MODELS');
   const ollamaModelIds = readOllamaInventoryModelIds(ollamaInventoryPath, ollamaExcludeCloudModels);
 
+  // Keep the text route independent of Live sockets and Decisions RPCs, even
+  // if an operator copies the entire account catalog into an environment list.
+  const textCandidate = (model: string) => !isGeminiLiveModelId(model)
+    && !isGeminiNativeAudioModelId(model) && !GEMINI_DECISION_MODELS.includes(model);
   const freeTierTextModelIds = filterRetiredGeminiModelIds(readList(
     env,
     [...DEFAULT_FREE_TIER_TEXT_MODEL_IDS],
     'GEMROUTER_FREE_TIER_TEXT_MODELS',
-  ));
+  )).filter(textCandidate);
   const freeTierAudioModelIds = filterRetiredGeminiModelIds(readList(
     env,
     [...DEFAULT_FREE_TIER_AUDIO_MODEL_IDS],
@@ -424,7 +430,7 @@ export function loadConfig(
     env,
     [...DEFAULT_TEXT_FALLBACK_MODEL_IDS],
     'GEMROUTER_TEXT_FALLBACK_MODELS',
-  ));
+  )).filter(textCandidate);
   const freeTierModelIds = buildFreeTierModelIds({
     textModelIds: freeTierTextModelIds,
     audioModelIds: freeTierAudioModelIds,
@@ -503,7 +509,7 @@ export function loadConfig(
     : 'per-key';
   const geminiApiKeys = readGeminiApiKeys(env, geminiApiDefaultTier, geminiApiQuotaGroupMode);
   const geminiApiEnabled = readBoolean(env, geminiApiKeys.length > 0, 'GEMROUTER_GEMINI_API_ENABLED');
-  const decisionModels = geminiApiEnabled ? [GEMINI_DECISION_MODEL] : [];
+  const decisionModels = geminiApiEnabled ? [...GEMINI_DECISION_MODELS] : [];
   const embeddingModels = geminiApiEnabled ? freeTierEmbeddingModelIds : [];
   const speechModels = geminiApiEnabled ? [...new Set(readList(env, [...SPEECH_MODELS], 'GEMROUTER_TTS_MODELS')
     .map((id) => id.toLowerCase()).filter((id) => SPEECH_MODELS.some((model) => model === id)))] : [];

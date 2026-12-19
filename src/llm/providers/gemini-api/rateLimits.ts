@@ -1,6 +1,7 @@
 import type { GeminiApiRateLimit } from './types.js';
 
 export const GEMINI_API_TIER1_LIMITS = {
+  'gemini-4-helium': { rpm: 5, tpm: 250_000, rpd: 20 },
   'gemini-4-hydrogen': {
     rpm: 5,
     tpm: 250_000,
@@ -92,6 +93,10 @@ export const GEMINI_API_TIER1_LIMITS = {
     tpm: 16_000,
     rpd: 14_400,
   },
+  'gemini-4-live': { rpm: null, tpm: 65_000, rpd: null },
+  'gemini-3.8-live': { rpm: null, tpm: 65_000, rpd: null },
+  'gemini-2.5-flash-native-audio-latest': { rpm: null, tpm: 1_000_000, rpd: null },
+  'gemini-decision-2': { rpm: 200, tpm: 50_000, rpd: 10_000 },
   'gemini-decision-1': {
     rpm: 200,
     tpm: 50_000,

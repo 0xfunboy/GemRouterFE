@@ -70,6 +70,54 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+type DesktopFamily = 'vision' | 'decision';
+
+function desktopQuotaPanel(family: DesktopFamily): string {
+  const vision = family === 'vision';
+  return `<section class="panel section" id="${family}-overview-section" hidden>
+        <div class="section-head">
+          <div>
+            <div class="section-title-row">
+              <span class="sec-num" aria-hidden="true">${vision ? 'SYS.07' : 'SYS.08'}</span>
+              <h3 class="section-title">${svgIcon(vision ? 'browser' : 'route')} ${vision ? 'Vision' : 'Decision'} models</h3>
+            </div>
+            <p class="section-copy">${vision
+              ? 'Screen analysis, grounding and Live sessions. Models used for chat share their quota with Vision.'
+              : 'Gemini Decisions API for evaluating proposed actions.'}</p>
+          </div>
+          <div class="chip" id="${family}-overview-count"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="table responsive-table quota-table speech-quota-table">
+            <thead>
+              <tr><th>Model</th><th>Accounts</th><th>RPM left</th><th>TPM left</th><th>RPD used</th><th>RPD left</th></tr>
+            </thead>
+            <tbody id="${family}-overview-quota"></tbody>
+          </table>
+        </div>
+        <p id="${family}-overview-reset" class="footer-note"></p>
+      </section>`;
+}
+
+function desktopAccessPicker(family: DesktopFamily): string {
+  const name = family === 'vision' ? 'Vision' : 'Decision';
+  return `<fieldset>
+                  <legend>${name} models for this app</legend>
+                  <p class="footer-note">${family === 'vision'
+                    ? 'Enable /vision, /v1/vision, native generateContent and Live by selecting models below.'
+                    : 'Select the models that can evaluate actions via /v1beta/decisions.'} Leave empty to disable.</p>
+                  <details id="${family}-models-picker" class="model-picker">
+                    <summary>Select ${name} models</summary>
+                    <div class="model-picker-actions">
+                      <button type="button" class="secondary" id="${family}-models-select-all">Select all current</button>
+                      <button type="button" class="secondary" id="${family}-models-clear">Clear</button>
+                    </div>
+                    <div id="${family}-models-options" class="model-picker-panel"></div>
+                  </details>
+                  <div id="${family}-models-summary" class="footer-note" aria-live="polite">Disabled</div>
+                </fieldset>`;
+}
+
 export function renderAppShell(input: {
   projectName: string;
   modelIds: string[];
@@ -1395,6 +1443,8 @@ export function renderAppShell(input: {
         font-size: 12px;
       }
       .model-picker summary::-webkit-details-marker { display: none; }
+      .model-picker summary::after { content: '▸'; float: right; color: var(--neon-cyan); }
+      .model-picker[open] summary::after { content: '▾'; }
       .model-picker-panel {
         max-height: 280px;
         overflow: auto;
@@ -1411,6 +1461,7 @@ export function renderAppShell(input: {
         color: var(--text-main);
       }
       .model-access-option input { width: auto; margin-top: 2px; }
+      .model-access-option .footer-note { display: block; }
       .model-picker-actions {
         display: flex;
         gap: 8px;
@@ -1939,12 +1990,15 @@ export function renderAppShell(input: {
         </div>
       </section>
 
+      ${desktopQuotaPanel('vision')}
+      ${desktopQuotaPanel('decision')}
+
       <section class="panel section">
         <div class="chart-grid">
           <div class="chart-card">
           <div class="section-head">
             <div>
-              <div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.07</span><h3 class="section-title">${svgIcon('chart')} 24h Throughput</h3></div>
+              <div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.09</span><h3 class="section-title">${svgIcon('chart')} 24h Throughput</h3></div>
               <p class="section-copy">Last 24 clock hours of request volume. Failed requests are highlighted when present.</p>
             </div>
             </div>
@@ -1955,7 +2009,7 @@ export function renderAppShell(input: {
           <div class="chart-card">
             <div class="section-head">
               <div>
-              <div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.08</span><h3 class="section-title">${svgIcon('route')} Compatibility Surface Mix</h3></div>
+              <div class="section-title-row"><span class="sec-num" aria-hidden="true">SYS.10</span><h3 class="section-title">${svgIcon('route')} Compatibility Surface Mix</h3></div>
               <p class="section-copy">Top compatibility traffic families across the latest 240 logged interactions. Each bar shows request count and share of this sampled window.</p>
               </div>
             </div>
@@ -2297,10 +2351,10 @@ export function renderAppShell(input: {
                   <textarea class="compact-textarea" rows="1" name="allowedOrigins" placeholder="https://app.example.com, http://localhost:*"></textarea>
                 </label>
                 <div class="form-field">
-                  <span>Allowed models</span>
+                  <span>Standard models</span>
                   <label class="model-access-option">
                     <input type="checkbox" id="allowed-models-all" name="modelAccessAll" />
-                    <span><strong>All configured models</strong><span class="footer-note">Automatically includes models added later.</span></span>
+                    <span><strong>All standard models</strong><span class="footer-note">Includes future standard models. Vision, Decision and Codex require separate access below.</span></span>
                   </label>
                   <details id="allowed-models-picker" class="model-picker">
                     <summary>Select allowed models</summary>
@@ -2310,7 +2364,7 @@ export function renderAppShell(input: {
                     </div>
                     <div id="allowed-models-options" class="model-picker-panel"></div>
                   </details>
-                  <div id="allowed-models-summary" class="footer-note">Choose all-model access or an explicit model list.</div>
+                  <div id="allowed-models-summary" class="footer-note">Leave empty to disable standard routes.</div>
                 </div>
                 <label>
                   Session namespace
@@ -2325,6 +2379,8 @@ export function renderAppShell(input: {
                   <label class="model-access-option"><input type="checkbox" name="codexFallbackEnabled" checked /><span>Quota depleted → authorized Gemini fallback</span></label>
                   <p class="footer-note">Also allow the GPT models in the list above. Requests can select thinking with reasoning_effort; available levels appear in Codex Backend Routing. Allow at least one Gemini model for fallback.</p>
                 </fieldset>
+                ${desktopAccessPicker('vision')}
+                ${desktopAccessPicker('decision')}
                 <label>
                   <span class="field-inline">Custom API key <span class="field-help" title="Optional. Empty = auto-generate. Ending in '_' (e.g. esempio_) = brand prefix, a random suffix is appended. A full value is stored verbatim.">?</span></span>
                   <input type="text" name="apiKey" placeholder="(optional) esempio_ = prefix · or a full key" autocomplete="off" />
@@ -2368,6 +2424,15 @@ export function renderAppShell(input: {
               <p class="section-copy">Prompt and output excerpts, token usage, latency, and operator feedback.</p>
             </div>
             <div class="section-head-actions">
+              <label class="section-inline-control" for="interactions-family-filter">
+                Route
+                <select id="interactions-family-filter">
+                  <option value="all">All routes</option>
+                  <option value="standard">Standard only</option>
+                  <option value="vision">Vision + Live</option>
+                  <option value="decision">Decision</option>
+                </select>
+              </label>
               <label class="section-inline-control" for="interactions-app-filter">
                 App
                 <select id="interactions-app-filter">
@@ -2484,6 +2549,9 @@ export function renderAppShell(input: {
         csrfToken: '',
         interactionLimit: 10,
         interactionAppFilter: '',
+        interactionFamilyFilter: 'all',
+        interactionRequest: 0,
+        interactionQuery: '',
         modelCatalog: [],
         projectQuota: null,
         projectQuotaRefreshInFlight: false,
@@ -2571,6 +2639,9 @@ export function renderAppShell(input: {
       const interactionsTable = document.getElementById('interactions-table');
       const interactionsLimitSelect = document.getElementById('interactions-limit-select');
       const interactionsAppFilter = document.getElementById('interactions-app-filter');
+      const interactionsFamilyFilter = document.getElementById('interactions-family-filter');
+      const desktopFamilies = ['vision', 'decision'];
+      const livePath = '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
       const allowedModelsPicker = document.getElementById('allowed-models-picker');
       const allowedModelsOptions = document.getElementById('allowed-models-options');
       const allowedModelsSummary = document.getElementById('allowed-models-summary');
@@ -2700,11 +2771,12 @@ export function renderAppShell(input: {
         appKeyModal.classList.add('hidden');
         appKeyModal.setAttribute('aria-hidden', 'true');
         appKeyModalInput.value = '';
+        if (appKeySnippets) appKeySnippets.textContent = '';
         appKeyModalStatus.textContent = '';
         syncBodyScrollLock();
       }
 
-      function openAppKeyModal(title, apiKey) {
+      function openAppKeyModal(title, apiKey, app) {
         if (!appKeyModal || !appKeyModalTitle || !appKeyModalInput || !appKeyModalStatus) return;
         appKeyModalTitle.textContent = title || 'API key ready';
         appKeyModalInput.value = String(apiKey || '');
@@ -2712,7 +2784,7 @@ export function renderAppShell(input: {
         if (appKeySnippets) {
           const base = (bootstrap && bootstrap.publicBaseUrl) ? String(bootstrap.publicBaseUrl).replace(/\\/+$/, '') : window.location.origin;
           const k = String(apiKey || '<YOUR_API_KEY>');
-          appKeySnippets.textContent = [
+          const snippets = app && (app.modelAccess === 'all' || (app.allowedModels || []).length) ? [
             '# OpenAI-compatible SDK (.env)',
             'OPENAI_BASE_URL=' + base + '/v1',
             'OPENAI_API_KEY=' + k,
@@ -2722,7 +2794,21 @@ export function renderAppShell(input: {
             '',
             '# Ollama / ElizaOS integration',
             'OLLAMA_SERVER_URL=' + base,
-          ].join('\\n');
+          ] : [];
+          const vision = app && app.visionModels || [];
+          const decision = app && app.decisionModels || [];
+          if (vision.length || decision.length) {
+            snippets.push('# Freefall via GemRouter', 'FREEFALL_GEMINI_BASE_URL=' + base + '/v1beta',
+              'GEMINI_API_KEY=' + k, '# Granted models · GET /v1beta/models');
+          }
+          if (vision.length) {
+            snippets.push('# Vision · ' + vision.join(', '), '# POST /v1/vision', '# POST /v1beta/models/{model}:generateContent');
+            if (vision.some(function(id) { return /-live|native-audio/.test(id); })) {
+              snippets.push('# Live · ' + base.replace(/^http/, 'ws') + livePath);
+            }
+          }
+          if (decision.length) snippets.push('# Decision · ' + decision.join(', '), '# POST /v1beta/decisions');
+          appKeySnippets.textContent = snippets.join('\\n');
         }
         appKeyModal.classList.remove('hidden');
         appKeyModal.setAttribute('aria-hidden', 'false');
@@ -2761,6 +2847,10 @@ export function renderAppShell(input: {
             return { title: 'Embeddings (/v1/embeddings)', detail: 'Traffic hitting Google & Ollama compatible embedding routes' };
           case 'tts':
             return { title: 'Text to speech', detail: 'Speech synthesis via /tts and /v1/audio/speech' };
+          case 'vision':
+            return { title: 'Vision + Live', detail: 'Screen analysis, native generateContent and Live sessions' };
+          case 'decision':
+            return { title: 'Decision', detail: 'Action evaluation via the Gemini Decisions API' };
           case 'responses':
             return { title: 'OpenAI responses', detail: 'Traffic hitting the OpenAI-style /responses endpoint' };
           case 'ollama_chat':
@@ -3303,6 +3393,7 @@ export function renderAppShell(input: {
       // Strongest -> weakest. Keep every model-facing view on this same order;
       // anything not listed sorts after it, alphabetically.
       const MODEL_POWER_ORDER = [
+        'gemini-4-helium',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.7-flash',
@@ -3625,7 +3716,14 @@ export function renderAppShell(input: {
 
       function modelSupportsRouter(entry) {
         const capabilities = modelCapabilities(entry);
-        return modelSupportsChat(entry) || modelSupportsImage(entry) || capabilities.longRunning === true || capabilities.decisions === true;
+        return !requiresDesktopRoute(entry) && (modelSupportsChat(entry) || modelSupportsImage(entry) || capabilities.longRunning === true);
+      }
+
+      function requiresDesktopRoute(entry) {
+        const capabilities = modelCapabilities(entry);
+        const id = modelId(entry);
+        return capabilities.decisions === true || /^gemini-decision-/.test(id) ||
+          (/^gemini-/.test(id) && (capabilities.live || capabilities.nativeAudio || /-(?:live|native-audio)(?:-|$)/.test(id)));
       }
 
       function modelSupportsAppPolicy(entry) {
@@ -3656,8 +3754,8 @@ export function renderAppShell(input: {
             displayName: id,
             label: id,
             capabilities: {
-              chat: id !== 'gemini-decision-1' && !/embedding|-tts(?:-|$)/i.test(String(id)),
-              decisions: id === 'gemini-decision-1',
+              chat: !/embedding|-tts(?:-|$)|^gemini-decision-/i.test(String(id)),
+              decisions: /^gemini-decision-/i.test(String(id)),
               embeddings: /embedding/i.test(String(id)),
               tts: /-tts(?:-|$)/i.test(String(id)),
               imageGeneration: /image|nano-banana/i.test(String(id)),
@@ -3712,23 +3810,23 @@ export function renderAppShell(input: {
         const summary = allowedModelsPicker ? allowedModelsPicker.querySelector('summary') : null;
         if (summary) {
           summary.textContent = allModels
-            ? ('All configured models (' + String(getModelCatalog().filter(modelSupportsAppPolicy).length) + ')')
+            ? ('All standard models (' + String(getModelCatalog().filter(modelSupportsAppPolicy).length) + ')')
             : selected.length > 0
             ? ('Select allowed models (' + selected.length + ' selected)')
             : 'Select allowed models';
         }
         allowedModelsSummary.textContent = allModels
-          ? 'All configured models are allowed, including models added later.'
+          ? 'All standard models are allowed, including future additions.'
           : selected.length > 0
           ? (selected.length + ' selected: ' + preview)
-          : 'No models selected for this custom policy.';
+          : 'Standard routes disabled.';
       }
 
       function renderAllowedModelsPicker(modelCatalog, selectedModels, modelAccess) {
         const selected = new Set((Array.isArray(selectedModels) ? selectedModels : []).map(function(model) { return String(model || '').trim(); }).filter(Boolean));
         const sourceEntries = Array.isArray(modelCatalog) && modelCatalog.length > 0 ? modelCatalog : getModelCatalog();
         const entries = sourceEntries
-          .slice()
+          .filter(function(entry) { return !requiresDesktopRoute(entry); })
           .sort(function(left, right) {
             const leftCompatible = modelSupportsAppPolicy(left) ? 0 : 1;
             const rightCompatible = modelSupportsAppPolicy(right) ? 0 : 1;
@@ -3790,7 +3888,7 @@ export function renderAppShell(input: {
         return queue ? 'Active ' + queue.active + '/' + queue.concurrency + ' · Waiting ' + queue.queued + '/' + queue.maxQueued : '';
       }
 
-      function renderSpeechQuota(table, models, groups) {
+      function renderModelQuota(table, models, groups, showRemaining) {
         table.innerHTML = models.map(function(id) {
           const rows = groups.flatMap(function(group) {
             return (group.models || []).filter(function(model) {
@@ -3798,23 +3896,36 @@ export function renderAppShell(input: {
             });
           });
           const accounts = new Set(rows.flatMap(function(row) { return row.accountIds; }));
-          const metric = function(name) {
+          const metric = function(name, remaining) {
             if (!rows.length) return '—';
             const counters = rows.map(function(row) { return row[name]; });
-            const used = counters.every(function(counter) { return Number.isFinite(counter && counter.used); })
-              ? fmtNumber(counters.reduce(function(sum, counter) { return sum + counter.used; }, 0)) : '—';
-            const limit = counters.every(function(counter) { return Number.isFinite(counter && counter.limit); })
-              ? fmtNumber(counters.reduce(function(sum, counter) { return sum + counter.limit; }, 0)) : '—';
-            return used + ' / ' + limit;
+            const sum = function(field) {
+              return counters.every(function(counter) { return Number.isFinite(counter && counter[field]); })
+                ? fmtNumber(counters.reduce(function(total, counter) { return total + counter[field]; }, 0)) : '—';
+            };
+            return remaining ? sum('remaining') : sum('used') + ' / ' + sum('limit');
           };
-          const rpd = rows.map(function(row) { return row.rpd; });
-          const remaining = rpd.length && rpd.every(function(counter) { return Number.isFinite(counter && counter.remaining); })
-            ? fmtNumber(rpd.reduce(function(sum, counter) { return sum + counter.remaining; }, 0)) : '—';
-          return '<tr><td data-label="Speech model"><strong>' + escapeHtml(id) + '</strong></td>' +
+          const label = showRemaining ? ' left' : ' used';
+          return '<tr><td data-label="' + (showRemaining ? 'Model' : 'Speech model') + '"><strong>' + escapeHtml(id) + '</strong></td>' +
             '<td data-label="Accounts">' + fmtNumber(accounts.size) + '</td>' +
-            '<td data-label="RPM used">' + metric('rpm') + '</td><td data-label="TPM used">' + metric('tpm') + '</td>' +
-            '<td data-label="RPD used">' + metric('rpd') + '</td><td data-label="RPD left">' + remaining + '</td></tr>';
+            '<td data-label="RPM' + label + '">' + metric('rpm', showRemaining) + '</td>' +
+            '<td data-label="TPM' + label + '">' + metric('tpm', showRemaining) + '</td>' +
+            '<td data-label="RPD used">' + metric('rpd') + '</td><td data-label="RPD left"><strong>' + metric('rpd', true) + '</strong></td></tr>';
         }).join('');
+      }
+
+      function renderDesktopQuotas(summary) {
+        const quota = (summary.provider && summary.provider.quota) || {};
+        desktopFamilies.forEach(function(family) {
+          const section = document.getElementById(family + '-overview-section');
+          const models = summary[family] && summary[family].models || [];
+          section.hidden = !models.length;
+          if (section.hidden) return;
+          document.getElementById(family + '-overview-count').textContent = models.length + (models.length === 1 ? ' model' : ' models');
+          document.getElementById(family + '-overview-reset').textContent =
+            'Local estimates. A dash indicates missing quota data. RPD resets at ' + (quota.rpdResetAt ? formatTimestamp(quota.rpdResetAt) : 'the next Pacific midnight') + '.';
+          renderModelQuota(document.getElementById(family + '-overview-quota'), models, quota.quotaGroups || [], true);
+        });
       }
 
       function renderPublicSpeech(summary) {
@@ -3826,7 +3937,7 @@ export function renderAppShell(input: {
         document.getElementById('speech-overview-queue').textContent = speechQueueLabel(speech.queue);
         document.getElementById('speech-overview-reset').textContent =
           'Local quota estimates. RPD resets at ' + (quota.rpdResetAt ? formatTimestamp(quota.rpdResetAt) : 'the next Pacific midnight') + '.';
-        renderSpeechQuota(document.getElementById('speech-overview-quota'), speech.models, quota.quotaGroups || []);
+        renderModelQuota(document.getElementById('speech-overview-quota'), speech.models, quota.quotaGroups || [], false);
       }
 
       function renderSpeech(data) {
@@ -3835,7 +3946,7 @@ export function renderAppShell(input: {
         document.getElementById('speech-queue').textContent = models.length
           ? speechQueueLabel(speech.queue) : 'Speech synthesis is disabled.';
         const groups = data.backends && data.backends.geminiApi && data.backends.geminiApi.quotaGroups || [];
-        renderSpeechQuota(document.getElementById('speech-quota'), models, groups);
+        renderModelQuota(document.getElementById('speech-quota'), models, groups, false);
         syncSpeechOptions();
       }
 
@@ -3879,8 +3990,8 @@ export function renderAppShell(input: {
         const allowed = new Set(app && Array.isArray(app.allowedModels) ? app.allowedModels : []);
         const options = getModelCatalog().filter(function(entry) {
           const id = modelId(entry);
-          return modelSupportsRouter(entry) && !modelCapabilities(entry).decisions && id && (allowed.size === 0 || allowed.has(id))
-            && (entry.provider !== 'codex' || app && app.codexEnabled === true);
+          return modelSupportsRouter(entry) && id && app && (app.modelAccess === 'all' || allowed.has(id))
+            && (entry.provider !== 'codex' || app.codexEnabled === true);
         }).sort(byModelPower);
         const nextSelected = typeof selectedModel === 'string' && selectedModel.trim() ? selectedModel.trim() : promptModel.value;
         promptModel.innerHTML = options
@@ -4237,6 +4348,7 @@ export function renderAppShell(input: {
         const ollama = endpoints.ollama || { enabled: false, routes: {} };
         const ollamaServerUrl = ollama.routes ? (ollama.routes.baseUrl || '') : '';
         const ollamaAuthExample = ollamaServerUrl ? ollamaServerUrl.replace(/^https?:\\/\\//, function(prefix) { return prefix + '<API_KEY>@'; }) : '';
+        const desktopBase = String((gemrouter.routes && gemrouter.routes.baseUrl) || bootstrap.publicBaseUrl || window.location.origin).replace(/\\/+$/, '');
 
         compatibilityOutput.textContent = [
           'default_surface=' + (compatibility.defaultSurface || 'gemrouter'),
@@ -4258,6 +4370,18 @@ export function renderAppShell(input: {
           'embeddings=' + String(openai.routes && openai.routes.embeddings || ''),
           'images=' + String(openai.routes && openai.routes.images || ''),
           'responses=' + String(openai.routes && openai.routes.responses || ''),
+          '',
+          '[vision]',
+          'models=' + desktopBase + '/v1beta/models',
+          'vision=' + desktopBase + '/vision',
+          'openai_vision=' + desktopBase + '/v1/vision',
+          'generate_content=' + desktopBase + '/v1beta/models/{model}:generateContent',
+          'stream_generate_content=' + desktopBase + '/v1beta/models/{model}:streamGenerateContent',
+          'live=' + desktopBase.replace(/^http/, 'ws') + livePath,
+          '',
+          '[decision]',
+          'models=' + desktopBase + '/v1beta/models',
+          'decisions=' + desktopBase + '/v1beta/decisions',
           '',
           '[deepseek]',
           'enabled=' + String(Boolean(deepseek.enabled)),
@@ -4282,12 +4406,45 @@ export function renderAppShell(input: {
         ].join('\\n');
       }
 
+      function updateDesktopSummary(family) {
+        const checked = appForm.querySelectorAll('input[name="' + family + 'Models"]:checked');
+        const ids = Array.from(checked, function(input) { return input.value; });
+        const summary = document.getElementById(family + '-models-summary');
+        summary.textContent = ids.length ? ids.join(', ') : 'Disabled';
+      }
+
+      function renderDesktopPickers(app) {
+        desktopFamilies.forEach(function(family) {
+          const route = state.adminSummary && state.adminSummary[family];
+          const models = route && Array.isArray(route.models) ? route.models : [];
+          const key = family + 'Models';
+          const selected = new Set(app && Array.isArray(app[key]) ? app[key] : []);
+          // Keep existing grants visible while a temporary provider outage hides a model.
+          const ids = [...new Set([...models, ...selected])];
+          const options = document.getElementById(family + '-models-options');
+          options.innerHTML = ids.map(function(id) {
+            return '<label class="model-picker-option"><div>' +
+              '<input type="checkbox" name="' + key + '" value="' + escapeHtml(id) + '"' +
+              (selected.has(id) ? ' checked' : '') + ' />' +
+              '<span class="model-picker-title">' + escapeHtml(id) + '</span></div>' +
+              (models.includes(id) ? '' : '<div class="footer-note">Previously granted · unavailable</div>') + '</label>';
+          }).join('') || '<div class="footer-note">No models configured.</div>';
+          document.getElementById(family + '-models-select-all').disabled = !models.length;
+          document.getElementById(family + '-models-clear').disabled = !ids.length;
+          updateDesktopSummary(family);
+        });
+      }
+
       function resetAppForm(statusMessage) {
         state.appFormRevision += 1;
         state.appFormDirty = false;
         appForm.reset();
         appForm.elements.id.value = '';
         setAllowedModelSelection([], 'custom');
+        renderDesktopPickers(null);
+        desktopFamilies.forEach(function(family) {
+          document.getElementById(family + '-models-picker').open = false;
+        });
         if (allowedModelsPicker) {
           allowedModelsPicker.open = false;
         }
@@ -4312,6 +4469,7 @@ export function renderAppShell(input: {
         appForm.elements.rateLimitPerMinute.value = app.rateLimitPerMinute;
         appForm.elements.maxConcurrency.value = app.maxConcurrency;
         setAllowedModelSelection(app.allowedModels, app.modelAccess);
+        renderDesktopPickers(app);
         Array.from(appForm.querySelectorAll('.compact-textarea')).forEach(function(textarea) {
           autosizeTextarea(textarea);
         });
@@ -4331,13 +4489,17 @@ export function renderAppShell(input: {
               '<button type="button" class="warn" data-action="rotate" data-id="' + escapeHtml(app.id) + '">Rotate</button>' +
               '<button type="button" class="bad" data-action="revoke" data-id="' + escapeHtml(app.id) + '">Revoke</button>';
           const modelSummary = app.modelAccess === 'all'
-            ? 'all configured models'
-            : app.allowedModels.length > 0
-            ? (app.allowedModels.length + ' models')
-            : 'bootstrap defaults';
+            ? 'All standard models'
+            : app.allowedModels.length ? 'Standard · ' + app.allowedModels.join(', ') : 'Standard routes disabled';
+          const desktopSummary = desktopFamilies.map(function(family) {
+            const models = app[family + 'Models'];
+            if (!models || !models.length) return '';
+            return '<div class="footer-note"><strong>' + (family === 'vision' ? 'Vision' : 'Decision') +
+              '</strong> · ' + escapeHtml(models.join(', ')) + '</div>';
+          }).join('');
           return '<tr>' +
             '<td><strong>' + escapeHtml(app.name) + '</strong><div class="footer-note">' + badge + '</div></td>' +
-            '<td>' + escapeHtml(app.allowedOrigins.join(', ') || 'none') + '<div class="footer-note">' + escapeHtml(modelSummary) + (app.modelAccess === 'all' ? '' : ': ' + escapeHtml(app.allowedModels.join(', ') || 'inherit bootstrap')) + '</div></td>' +
+            '<td>' + escapeHtml(app.allowedOrigins.join(', ') || 'none') + '<div class="footer-note">' + escapeHtml(modelSummary) + '</div>' + desktopSummary + '</td>' +
             '<td><div>rpm: ' + escapeHtml(String(app.rateLimitPerMinute)) + '</div><div>conc: ' + escapeHtml(String(app.maxConcurrency)) + '</div><div class="footer-note mono">' + escapeHtml(app.keyPreview) + '</div></td>' +
             '<td><div class="button-row">' + actions + '</div></td>' +
           '</tr>';
@@ -4472,6 +4634,32 @@ export function renderAppShell(input: {
         interactionsAppFilter.value = state.interactionAppFilter || '';
       }
 
+      async function refreshInteractions() {
+        const requestId = ++state.interactionRequest;
+        const appId = state.interactionAppFilter;
+        const family = state.interactionFamilyFilter;
+        if (!appId && family === 'all') {
+          state.interactionQuery = '';
+          renderInteractions(state.adminStats);
+          return;
+        }
+        // Filter on the server before taking the latest N rows. Live traffic can crowd out other routes.
+        const filter = new URLSearchParams({ family: family });
+        if (appId) filter.set('appId', appId);
+        const query = filter.toString();
+        if (query !== state.interactionQuery) {
+          state.interactionQuery = query;
+          interactionsTable.innerHTML = '<tr><td colspan="7" class="muted">Loading interactions…</td></tr>';
+        }
+        try {
+          const result = await request('/admin/interactions?' + query);
+          if (state.interactionRequest === requestId) renderInteractions(result);
+        } catch {
+          if (state.interactionRequest !== requestId) return;
+          interactionsTable.innerHTML = '<tr><td colspan="7" class="muted">Could not load matching interactions. Refresh to retry.</td></tr>';
+        }
+      }
+
       function renderInteractions(summary) {
         let recent = Array.isArray(summary && summary.recent) ? summary.recent : [];
         if (state.interactionAppFilter) {
@@ -4499,7 +4687,7 @@ export function renderAppShell(input: {
               (item.feedbackNotes ? '<div class="footer-note">' + escapeHtml(item.feedbackNotes) + '</div>' : '') +
             '</td>' +
           '</tr>';
-        }).join('') || '<tr><td colspan="7" class="muted">No interactions logged yet.</td></tr>';
+        }).join('') || '<tr><td colspan="7" class="muted">No matching interactions.</td></tr>';
       }
 
       async function loadPublicSummary() {
@@ -4513,6 +4701,7 @@ export function renderAppShell(input: {
           updateEcgTelemetry(data);
           renderPublicRpd(data);
           renderPublicSpeech(data);
+          renderDesktopQuotas(data);
           await loadCodexQuota();
           renderNvidiaModels(data);
           renderOllamaLocalRpd(data);
@@ -4537,11 +4726,11 @@ export function renderAppShell(input: {
         const selectedPromptModel = promptModel.value;
         try {
           const data = await request('/admin/summary');
+          state.adminSummary = data;
+          await loadCodexAccount();
           const currentEditingAppId = String(appForm.elements.id.value || '').trim();
           const appFormSnapshotCurrent =
             state.appFormRevision === appFormRevision && currentEditingAppId === editingAppId;
-          state.adminSummary = data;
-          await loadCodexAccount();
           state.apps = data.apps;
           renderSpeech(data);
           state.adminStats = data.stats || null;
@@ -4553,6 +4742,7 @@ export function renderAppShell(input: {
           // refresh must not wipe in-progress model checkboxes or reset the form fields.
           if (appFormSnapshotCurrent && !state.appFormDirty && !state.appSaveInFlight) {
             renderAllowedModelsPicker(state.modelCatalog, selectedModels, selectedModelAccess);
+            if (!editingAppId) renderDesktopPickers(null);
           }
           fillAppOptions(data.apps);
           fillModelOptions(selectedPromptModel);
@@ -4566,7 +4756,7 @@ export function renderAppShell(input: {
           renderCompatibility(data.compatibility);
           renderApps(data.apps);
           fillInteractionAppFilter();
-          renderInteractions(state.adminStats);
+          void refreshInteractions();
           if (editingAppId && appFormSnapshotCurrent && !state.appFormDirty && !state.appSaveInFlight) {
             const editingApp = data.apps.find(function(app) { return app.id === editingAppId; });
             if (editingApp) {
@@ -4678,6 +4868,9 @@ export function renderAppShell(input: {
           await request('/auth/logout', { method: 'POST', body: JSON.stringify({}) });
         } finally {
           state.authenticated = false;
+          state.interactionRequest += 1;
+          interactionsTable.textContent = '';
+          closeAppKeyModal();
           state.username = '';
           state.adminSummary = null;
           state.projectQuota = null;
@@ -4837,6 +5030,10 @@ export function renderAppShell(input: {
 
       promptForm.addEventListener('submit', async function(event) {
         event.preventDefault();
+        if (promptModel.disabled || !promptModel.value) {
+          promptStatus.textContent = 'Choose an app with a standard chat or image model to run this test.';
+          return;
+        }
         promptStatus.textContent = 'Sending prompt through the active router backend…';
         promptResponse.innerHTML = '<div class="muted">Waiting for model response…</div>';
         promptImageOutput.innerHTML = '<div class="muted">No generated image yet.</div>';
@@ -4920,6 +5117,8 @@ export function renderAppShell(input: {
           codexAccountId: form.get('codexAccountId') || null,
           codexAccountFallbackEnabled: form.get('codexAccountFallbackEnabled') === '' ? null : form.get('codexAccountFallbackEnabled') === 'true',
           allowedModels: getAllowedModelSelection(),
+          visionModels: form.getAll('visionModels'),
+          decisionModels: form.getAll('decisionModels'),
           sessionNamespace: form.get('sessionNamespace'),
           rateLimitPerMinute: Number(form.get('rateLimitPerMinute') || 0),
           maxConcurrency: Number(form.get('maxConcurrency') || 0),
@@ -4940,6 +5139,13 @@ export function renderAppShell(input: {
             if (response.app.modelAccess !== payload.modelAccess) {
               throw new Error('The server did not persist the requested model access policy.');
             }
+            for (const family of desktopFamilies) {
+              const key = family + 'Models';
+              const persisted = response.app[key] || [];
+              if (JSON.stringify(persisted.slice().sort()) !== JSON.stringify(payload[key].slice().sort())) {
+                throw new Error('The server did not persist the ' + family + ' model selection.');
+              }
+            }
             if (payload.modelAccess === 'custom') {
               const requestedModels = payload.allowedModels.slice().sort();
               const persistedModels = (Array.isArray(response.app.allowedModels) ? response.app.allowedModels : []).slice().sort();
@@ -4950,16 +5156,17 @@ export function renderAppShell(input: {
             state.apps = state.apps.map(function(app) { return app.id === id ? response.app : app; });
             renderApps(state.apps);
             resetAppForm(
-              response.app.name + ' updated: ' +
+              response.app.name + ' updated. ' +
               (response.app.modelAccess === 'all'
-                ? 'all configured models enabled.'
-                : String(response.app.allowedModels.length) + ' models enabled.'),
+                ? 'All standard models'
+                : String(response.app.allowedModels.length) + ' standard models') +
+              ' · Vision ' + payload.visionModels.length + ' · Decision ' + payload.decisionModels.length,
             );
           } else {
             if (!response.app || !response.app.id) {
               throw new Error('The server did not confirm the created app.');
             }
-            openAppKeyModal('New API key for ' + String((response.app && response.app.name) || payload.name || 'app'), response.apiKey);
+            openAppKeyModal('New API key for ' + String((response.app && response.app.name) || payload.name || 'app'), response.apiKey, response.app);
             state.apps = state.apps.concat([response.app]);
             renderApps(state.apps);
             resetAppForm(intendedName + ' created. The new key is shown in the popup.');
@@ -4984,15 +5191,35 @@ export function renderAppShell(input: {
         interactionsLimitSelect.addEventListener('change', function() {
           const nextValue = Number(interactionsLimitSelect.value || 10);
           state.interactionLimit = Number.isFinite(nextValue) && nextValue > 0 ? nextValue : 10;
-          renderInteractions(state.adminStats);
+          void refreshInteractions();
         });
       }
       if (interactionsAppFilter) {
         interactionsAppFilter.addEventListener('change', function() {
           state.interactionAppFilter = interactionsAppFilter.value || '';
-          renderInteractions(state.adminStats);
+          void refreshInteractions();
         });
       }
+      interactionsFamilyFilter.addEventListener('change', function() {
+        state.interactionFamilyFilter = interactionsFamilyFilter.value;
+        void refreshInteractions();
+      });
+      desktopFamilies.forEach(function(family) {
+        const options = document.getElementById(family + '-models-options');
+        options.addEventListener('change', function() {
+          markAppFormDirty();
+          updateDesktopSummary(family);
+        });
+        ['select-all', 'clear'].forEach(function(action) {
+          document.getElementById(family + '-models-' + action).addEventListener('click', function() {
+            options.querySelectorAll('input').forEach(function(input) {
+              input.checked = action === 'select-all';
+            });
+            markAppFormDirty();
+            updateDesktopSummary(family);
+          });
+        });
+      });
       allowedModelsOptions.addEventListener('change', function() {
         markAppFormDirty();
         updateAllowedModelsSummary();
@@ -5027,7 +5254,7 @@ export function renderAppShell(input: {
       // Any manual edit to the app form marks it dirty so background refreshes leave it alone.
       appForm.addEventListener('input', function(event) {
         const target = event.target;
-        if (target && (target.name === 'allowedModels' || target.name === 'modelAccessAll')) return;
+        if (target && ['allowedModels', 'modelAccessAll', 'visionModels', 'decisionModels'].includes(target.name)) return;
         markAppFormDirty();
       });
 
@@ -5049,7 +5276,7 @@ export function renderAppShell(input: {
               body: JSON.stringify({}),
             });
             appStatus.textContent = 'Key rotated. The new key is shown in the popup.';
-            openAppKeyModal('Rotated API key for ' + String((response.app && response.app.name) || app.name || 'app'), response.apiKey);
+            openAppKeyModal('Rotated API key for ' + String((response.app && response.app.name) || app.name || 'app'), response.apiKey, response.app || app);
           }
           if (action === 'activate') {
             if (!window.confirm('Activate ' + app.name + '? A new API key will be generated and the revoked key will remain invalid.')) return;
@@ -5058,7 +5285,7 @@ export function renderAppShell(input: {
               body: JSON.stringify({}),
             });
             appStatus.textContent = 'App activated with a new key. Save it now: it will not be shown again.';
-            openAppKeyModal('New API key for reactivated ' + String((response.app && response.app.name) || app.name || 'app'), response.apiKey);
+            openAppKeyModal('New API key for reactivated ' + String((response.app && response.app.name) || app.name || 'app'), response.apiKey, response.app || app);
           }
           if (action === 'revoke') {
             await request('/admin/apps/' + encodeURIComponent(id) + '/revoke', {

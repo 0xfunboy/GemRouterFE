@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { loadConfig } from '../src/config.js';
+import { GEMINI_LIVE_MODELS } from '../src/lib/models.js';
 import { GeminiAccountModelCatalog } from '../src/llm/providers/gemini-api/accountCatalog.js';
 import { fetchGeminiCatalog, geminiAccessDenial } from '../src/llm/providers/gemini-api/catalogApi.js';
 import { createGeminiApiClient } from '../src/llm/providers/gemini-api/client.js';
@@ -34,6 +35,43 @@ test('catalog reads all pages with header auth, de-duplicates and never places k
   };
   assert.deepEqual((await fetchGeminiCatalog(c, c.keys[0].key)).map((m) => m.name), [`models/${active}`, `models/${other}`]);
   assert.equal(calls, 2);
+});
+
+test('Helium, Decisions and Live are admitted only with their respective methods', async () => {
+  const gate = new GeminiAccountModelCatalog(config());
+  const ids = ['gemini-4-helium', 'gemini-decision-2', 'gemini-decision-1', ...GEMINI_LIVE_MODELS];
+  globalThis.fetch = async (_, init) => {
+    const first = new Headers(init?.headers).get('x-goog-api-key') === 'test-first-secret';
+    const methods = ['generateContent', 'createDecision', 'createDecision', ...GEMINI_LIVE_MODELS.map(() => 'bidiGenerateContent')];
+    return Response.json({ models: ids.map((id, i) => ({
+      name: `models/${id}`, supportedGenerationMethods: [first ? methods[i] : i === 0 ? 'bidiGenerateContent' : 'generateContent'],
+    })) });
+  };
+  await gate.refresh();
+  for (const id of ids) {
+    assert.equal(gate.allows('first', id), true, id);
+    assert.equal(gate.allows('second', id), false, id);
+  }
+  gate.observeInference('first', 'gemini-decision-2', 404, { error: { status: 'NOT_FOUND' } });
+  assert.equal(gate.allows('first', 'gemini-decision-2'), false);
+  gate.observeInference('first', 'gemini-decision-2', 200, { answers: { safe: true } });
+  assert.equal(gate.allows('first', 'gemini-decision-2'), true);
+});
+
+test('Live and Decisions never enter text defaults, even if copied from the account catalog', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gemrouter-census-')); directories.push(dir);
+  const text = ['gemini-4-helium', 'gemini-4-hydrogen'];
+  const mixed = [...GEMINI_LIVE_MODELS, 'gemini-decision-2', 'gemini-decision-1', ...text].join(',');
+  const c = loadConfig({
+    GEMROUTER_ROOT_DIR: dir, GEMROUTER_ADMIN_TOKEN: 'fixture-admin', GEMROUTER_BOOTSTRAP_API_KEY: 'fixture-client',
+    GEMROUTER_FREE_TIER_TEXT_MODELS: mixed, GEMROUTER_DIRECT_MODELS: mixed, GEMROUTER_TEXT_FALLBACK_MODELS: mixed,
+    GEMROUTER_GEMINI_API_KEYS_JSON: JSON.stringify([{ id: 'first', key: 'test-secret', quotaGroup: 'first' }]),
+  });
+  assert.deepEqual(c.geminiApi.fallbackModelIds, text);
+  assert.deepEqual(c.freeTierPolicy.textModelIds, text);
+  assert.deepEqual(c.modelIds.slice(0, 2), text);
+  for (const id of GEMINI_LIVE_MODELS) assert.equal(c.modelIds.includes(id), false);
+  for (const id of ['gemini-decision-1', 'gemini-decision-2']) assert.equal(c.modelIds.includes(id), true);
 });
 
 test('stale and failed refreshes cannot resurrect previously absent models', async () => {
@@ -150,10 +188,11 @@ test('real provider failures quarantine only the affected model/account for subs
   const c = config(); c.keys.forEach((k) => { k.models = [active, other]; });
   c.quotaCooldownMs = 0;
   const client = createGeminiApiClient(c), calls: string[] = [];
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (!url.pathname.includes(':generateContent')) return Response.json(listing(active, other));
-    const key = url.searchParams.get('key')!; calls.push(key);
+    assert.equal(url.searchParams.has('key'), false);
+    const key = new Headers(init?.headers).get('x-goog-api-key')!; calls.push(key);
     return key === c.keys[0].key ? Response.json(zero, { status: 429 }) : Response.json(ok);
   };
   for (let i = 0; i < 2; i++) {

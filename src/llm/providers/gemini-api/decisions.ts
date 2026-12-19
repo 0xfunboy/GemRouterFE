@@ -1,9 +1,10 @@
 import { GeminiApiProviderError } from './errors.js';
 
 export const GEMINI_DECISION_MODEL = 'gemini-decision-1';
+export const GEMINI_DECISION_MODELS: string[] = ['gemini-decision-2', GEMINI_DECISION_MODEL];
 
 interface DecisionRequest {
-  model: typeof GEMINI_DECISION_MODEL;
+  model: string;
   input: string | Record<string, unknown> | unknown[];
   questions: Record<string, unknown>;
 }
@@ -28,8 +29,8 @@ function invalid(message: string): never {
 }
 
 export function validateDecisionRequest(value: unknown): DecisionRequest {
-  if (!object(value) || value.model !== GEMINI_DECISION_MODEL) {
-    invalid(`The Decisions API requires model ${GEMINI_DECISION_MODEL}.`);
+  if (!object(value) || typeof value.model !== 'string' || !GEMINI_DECISION_MODELS.includes(value.model)) {
+    invalid(`The Decisions API requires model ${GEMINI_DECISION_MODELS.join(', ')}.`);
   }
   const { input, questions } = value;
   if (!(typeof input === 'string' && input.trim()) && !object(input) && !(Array.isArray(input) && input.length)) {
@@ -52,13 +53,16 @@ export function validateDecisionRequest(value: unknown): DecisionRequest {
     if (Array.isArray(node)) {
       for (const child of node) pending.push(child);
     } else if (object(node)) {
+      if (['fileData', 'file_data', 'fileUri', 'file_uri', 'cachedContent', 'cached_content'].some((key) => Object.hasOwn(node, key))) {
+        invalid('Use inline media data instead of a provider file URI.');
+      }
       if (typeof node.uri === 'string' && (Object.hasOwn(node, 'type') || /^(?:[a-z][a-z0-9+.-]*:|\/?files\/)/i.test(node.uri))) {
         invalid('Use inline media data instead of a provider file URI.');
       }
       for (const child of Object.values(node)) pending.push(child);
     }
   }
-  return { model: GEMINI_DECISION_MODEL, input, questions };
+  return { model: value.model, input, questions };
 }
 
 /** Inline media is billed after decoding. Its base64 transport size can exceed

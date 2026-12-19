@@ -3,6 +3,17 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import path from 'node:path';
 import { isCodexRequest, isCodexReasoningEffort } from '../codex/models.js';
 
+import { GEMINI_DECISION_MODEL, GEMINI_DECISION_MODELS } from '../llm/providers/gemini-api/decisions.js';
+import { ALL_VISION_MODELS } from '../llm/providers/gemini-api/vision.js';
+
+function grants(value: unknown, models: readonly string[]): string[] {
+  return Array.isArray(value) ? models.filter((model) => value.includes(model)) : [];
+}
+
+function standardModels(values: string[]): string[] {
+  return normalizedModelIds(values).filter((model) => !GEMINI_DECISION_MODELS.includes(model));
+}
+
 export type AppModelAccess = 'all' | 'custom';
 export type AppCodexAccountId = 'account-1' | 'account-2' | 'account-3';
 
@@ -14,6 +25,8 @@ export interface ApiAppRecord {
   allowedOrigins: string[];
   modelAccess: AppModelAccess;
   allowedModels: string[];
+  visionModels?: string[];
+  decisionModels?: string[];
   codexEnabled?: boolean;
   codexReasoningEffort?: string;
   codexFallbackEnabled?: boolean;
@@ -28,6 +41,8 @@ export interface ApiAppRecord {
 }
 
 interface CreateAppInput {
+  visionModels?: string[];
+  decisionModels?: string[];
   codexEnabled?: boolean;
   codexReasoningEffort?: string;
   codexFallbackEnabled?: boolean;
@@ -44,6 +59,8 @@ interface CreateAppInput {
 }
 
 interface UpdateAppInput {
+  visionModels?: string[];
+  decisionModels?: string[];
   codexEnabled?: boolean;
   codexReasoningEffort?: string;
   codexFallbackEnabled?: boolean;
@@ -169,7 +186,7 @@ export class AppStore {
   }
 
   restrictAllowedModels(allowedModels: string[]): number {
-    const normalizedAllowedModels = normalizedModelIds(allowedModels);
+    const normalizedAllowedModels = standardModels(allowedModels);
     const allowed = new Set(normalizedAllowedModels);
     this.modelUniverse = allowed;
     let changed = 0;
@@ -199,7 +216,7 @@ export class AppStore {
       existing.name = input.name;
       existing.allowedOrigins = uniqueStrings(input.allowedOrigins);
       existing.modelAccess = input.modelAccess === 'all' ? 'all' : 'custom';
-      existing.allowedModels = normalizedModelIds(input.allowedModels);
+      existing.allowedModels = standardModels(input.allowedModels);
       existing.sessionNamespace = sanitizeSegment(input.sessionNamespace);
       existing.rateLimitPerMinute = Math.max(0, input.rateLimitPerMinute);
       existing.maxConcurrency = Math.max(0, input.maxConcurrency);
@@ -223,7 +240,9 @@ export class AppStore {
       keyPreview: maskKey(rawKey),
       allowedOrigins: uniqueStrings(input.allowedOrigins),
       modelAccess: input.modelAccess === 'all' ? 'all' : 'custom',
-      allowedModels: normalizedModelIds(input.allowedModels),
+      allowedModels: standardModels(input.allowedModels),
+      visionModels: grants(input.visionModels, ALL_VISION_MODELS),
+      decisionModels: grants(input.decisionModels, GEMINI_DECISION_MODELS),
       codexEnabled: input.codexEnabled === true,
       codexReasoningEffort: input.codexReasoningEffort ?? 'high',
       codexFallbackEnabled: input.codexFallbackEnabled !== false,
@@ -312,6 +331,7 @@ export class AppStore {
   isModelAllowed(app: ApiAppRecord, modelId: string): boolean {
     const normalized = modelId.trim().toLowerCase();
     if (!normalized) return false;
+    if (GEMINI_DECISION_MODELS.includes(normalized)) return app.decisionModels?.includes(normalized) === true;
     if (isCodexRequest(normalized) && app.codexEnabled !== true) return false;
     if (app.modelAccess === 'all') return this.modelUniverse.has(normalized);
     return app.allowedModels.includes(normalized);
@@ -328,6 +348,12 @@ export class AppStore {
     if (current.count >= app.rateLimitPerMinute) return false;
     current.count += 1;
     return true;
+  }
+
+  tryAcquireConcurrency(app: ApiAppRecord): (() => void) | null {
+    if (app.maxConcurrency <= 0) return () => undefined;
+    const state = this.concurrencyState(app.id);
+    return state.waiting.length === 0 && state.inFlight < app.maxConcurrency ? this.grantConcurrency(app) : null;
   }
 
   async acquireConcurrency(
@@ -419,8 +445,10 @@ export class AppStore {
     if (input.codexReasoningEffort !== undefined) {
       current.codexReasoningEffort = input.codexReasoningEffort;
     }
+    if (Array.isArray(input.visionModels)) current.visionModels = grants(input.visionModels, ALL_VISION_MODELS);
+    if (Array.isArray(input.decisionModels)) current.decisionModels = grants(input.decisionModels, GEMINI_DECISION_MODELS);
     if (Array.isArray(input.allowedModels)) {
-      current.allowedModels = normalizedModelIds(input.allowedModels);
+      current.allowedModels = standardModels(input.allowedModels);
     }
     if (typeof input.sessionNamespace === 'string' && input.sessionNamespace.trim()) {
       current.sessionNamespace = sanitizeSegment(input.sessionNamespace);
@@ -464,7 +492,11 @@ export class AppStore {
             codexReasoningEffort: isCodexReasoningEffort(app.codexReasoningEffort) ? app.codexReasoningEffort : 'high',
             modelAccess: app.modelAccess === 'all' ? 'all' : 'custom',
             allowedOrigins: uniqueStrings(Array.isArray(app.allowedOrigins) ? app.allowedOrigins : []),
-            allowedModels: normalizedModelIds(Array.isArray(app.allowedModels) ? app.allowedModels : []),
+            allowedModels: standardModels(Array.isArray(app.allowedModels) ? app.allowedModels : []),
+            visionModels: grants(app.visionModels, ALL_VISION_MODELS),
+            // Preserve explicit pre-migration Decision 1 access once, never auto-grant Decision 2.
+            decisionModels: app.decisionModels === undefined
+              ? grants(app.allowedModels, [GEMINI_DECISION_MODEL]) : grants(app.decisionModels, GEMINI_DECISION_MODELS),
           }))
           : [],
       };

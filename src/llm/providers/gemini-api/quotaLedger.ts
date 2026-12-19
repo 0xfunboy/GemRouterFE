@@ -421,6 +421,17 @@ export class GeminiApiQuotaLedger {
     this.persist();
   }
 
+  /** Live uses one admission per socket, then reports input usage per turn.
+   * Keep each turn in its own TPM window, even if the socket later hits a 429. */
+  addLiveTokens(input: { quotaGroup: string; keyId: string; model: string; requestId: string; tokens: number }): void {
+    if (!Number.isFinite(input.tokens) || input.tokens <= 0) return;
+    const now = Date.now();
+    const ledger = this.getModelLedger(input.quotaGroup, input.model);
+    this.pruneModel(ledger, now);
+    ledger.tpm.events.push({ ts: now, count: 0, tokens: Math.ceil(input.tokens), reservationState: 'completed' });
+    this.persist();
+  }
+
   /**
    * Marks the point immediately before the upstream fetch is dispatched.
    *

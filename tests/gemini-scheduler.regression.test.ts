@@ -232,6 +232,30 @@ describe('Gemini request scheduler', () => {
     assert.deepEqual(result.fallbackAttempts?.map((a) => a.reason), ['gemini_api_timeout', 'gemini_api_high_demand']);
   });
 
+  it('defaults to Helium and falls through Hydrogen to Flash in order on busy models', async (t) => {
+    const order = ['gemini-4-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash'] as const;
+    const client = createGeminiApiClient(makeConfig({ keyCount: 1, fallbackModelIds: [...order],
+      limits: Object.fromEntries(order.map(id => [id, GEMINI_API_TIER1_LIMITS[id]])),
+    }));
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+      const model = modelFromUrl(url);
+      const config = JSON.parse(String(init.body)).generationConfig;
+      assert.deepEqual(config.thinkingConfig, { includeThoughts: false, thinkingLevel: 'low' });
+      assert.equal(config.temperature, undefined);
+      calls.push(model);
+      return model === order[2] ? okResponse(model)
+        : Response.json({ error: { code: 503, status: 'UNAVAILABLE', message: 'high demand' } }, { status: 503 });
+    });
+    assert.equal(client.model, order[0]);
+    const result = await client.chat([{ role: 'user', content: 'hello' }], {
+      allowedModelIds: order.toReversed(), temperature: 0.3,
+    });
+    assert.equal(result.backendModel, order[2]);
+    assert.deepEqual(calls, order);
+    assert.deepEqual(result.fallbackAttempts?.map(a => a.model), order.slice(0, 2));
+  });
+
   it('defaults Hydrogen to low thinking and uses provider sampling', () => {
     const body = buildGeminiGenerationBody([{ role: 'user', content: 'hello' }], {
       model: 'models/gemini-4-hydrogen', temperature: 0.2, maxTokens: 128,
@@ -266,7 +290,7 @@ describe('Gemini request scheduler', () => {
     const primary = 'gemini-4-hydrogen';
     const fallback = 'gemini-3.8-flash';
     for (const order of [DEFAULT_DIRECT_MODEL_IDS, DEFAULT_FREE_TIER_TEXT_MODEL_IDS, DEFAULT_TEXT_FALLBACK_MODEL_IDS]) {
-      assert.deepEqual(order.slice(0, 2), [primary, fallback]);
+      assert.deepEqual(order.slice(0, 3), ['gemini-4-helium', primary, fallback]);
     }
     const client = createGeminiApiClient(makeConfig({ keyCount: 1, fallbackModelIds: [primary, fallback], limits: {
       [primary]: GEMINI_API_TIER1_LIMITS[primary],
@@ -342,7 +366,7 @@ describe('Gemini request scheduler', () => {
   });
 
   it('uses the entire configured order for every allowed subset, independent of grant order or model family', () => {
-    const order = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash',
+    const order = ['gemini-4-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash',
       'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite',
       'gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-robotics-er-2-preview'];
     for (const defaults of [DEFAULT_DIRECT_MODEL_IDS, DEFAULT_FREE_TIER_TEXT_MODEL_IDS, DEFAULT_TEXT_FALLBACK_MODEL_IDS])
@@ -351,11 +375,21 @@ describe('Gemini request scheduler', () => {
     for (const requestedModelId of order)
       assert.deepEqual(buildGeminiModelAttemptPlan({ requestedModelId, allowedModelIds: allowed }),
         [requestedModelId, ...order.filter(id => id !== requestedModelId)]);
-    const [hydrogen, flash] = order, lite = order[6], gemma = order[8], robotics = order[10];
+    const [, hydrogen, flash] = order, lite = order[7], gemma = order[9], robotics = order[11];
     assert.deepEqual(buildGeminiModelAttemptPlan({ requestedModelId: flash, allowedModelIds: [lite, flash, gemma],
       preferredFallbackModelIds: [hydrogen, flash, gemma, lite, robotics] }), [flash, gemma, lite]);
     assert.deepEqual(buildGeminiModelAttemptPlan({ requestedModelId: flash, allowedModelIds: allowed,
       preferredFallbackModelIds: [lite, 'nvidia-auto', 'gemini-embedding-2', 'gemini-decision-1', lite, 'gemini-2.5-flash', flash] }), [flash, lite]);
+  });
+
+  it('keeps Live, native audio and Decision models out of chat even with broad grants', () => {
+    for (const requestedModelId of ['gemini-4-live', 'gemini-3.8-live', 'gemini-2.5-flash-native-audio-latest', 'gemini-decision-2']) {
+      const allowedModelIds = [requestedModelId, 'gemini-4-helium'];
+      const input = { requestedModelId, allowedModelIds };
+      assert.deepEqual(buildGeminiModelAttemptPlan(input), []);
+      assert.deepEqual(buildGeminiModelAttemptPlan({ ...input, strictModelIds: [requestedModelId] }), []);
+      assert.deepEqual(buildGeminiModelAttemptPlan({ ...input, pureImageRequest: true }), []);
+    }
   });
 
   it('respects both strict models and the per-request allowlist', () => {
@@ -398,9 +432,10 @@ describe('Gemini request scheduler', () => {
     }), 40_000);
   });
 
-  it('gives primary Hydrogen more time and reserves at least half the deadline for downgrades', () => {
+  it('gives primary Helium and Hydrogen more time and reserves at least half the deadline for downgrades', () => {
     const input = { attemptModel: 'gemini-4-hydrogen', providerTimeoutMs: 120_000, remainingModels: 4, now: 0 };
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000 }), 37_500);
+    assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000, attemptModel: 'gemini-4-helium' }), 37_500);
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 120_000 }), 45_000);
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 30_000 }), 15_000);
     assert.equal(computeGeminiAttemptTimeoutMs({ ...input, deadline: 75_000, providerTimeoutMs: 12_000 }), 12_000);

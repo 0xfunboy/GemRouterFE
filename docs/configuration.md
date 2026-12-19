@@ -43,7 +43,7 @@ The account editor persists raw keys. It writes the registry from its in-memory 
 
 | Variable | Default or behavior |
 | --- | --- |
-| `GEMROUTER_GEMINI_API_BASE_URL`, `GEMROUTER_GEMINI_API_VERSION` | `https://generativelanguage.googleapis.com` and `v1beta`. The Decisions provider uses `/v1beta/decisions`. |
+| `GEMROUTER_GEMINI_API_BASE_URL`, `GEMROUTER_GEMINI_API_VERSION` | `https://generativelanguage.googleapis.com` and `v1beta`. The Decisions provider uses `/v1beta/decisions`. See the [desktop API routes](desktop.md) for Vision and Live. |
 | `GEMROUTER_GEMINI_API_DEFAULT_TIER`, `GEMROUTER_GEMINI_API_DEFAULT_QUOTA_GROUP_MODE` | Tier label `tier1` and grouping `per-key`. `shared` puts accounts without an explicit group in one default group. Give keys for the same Google project the same `quotaGroup`. The tier label does not query Google for limits or change billing. |
 | `GEMROUTER_GEMINI_API_LIMITS_PATH`, `GEMROUTER_GEMINI_API_LIMITS_JSON` | Global model budgets. The JSON environment map overrides matching entries in the file, which overrides the built-in table. |
 | `GEMROUTER_GEMINI_API_GROUP_LIMITS_JSON` | Per-group model map, e.g. `{"project-a":{"gemini-4-hydrogen":{"rpm":5,"tpm":250000,"rpd":20}}}`. Overrides matching limits supplied by account metadata. |
@@ -62,17 +62,21 @@ The current Gemini generation path estimates input for admission, applies its im
 | Variables | Effect |
 | --- | --- |
 | `GEMROUTER_FREE_TIER_TEXT_MODELS`, `GEMROUTER_TEXT_FALLBACK_MODELS` | Seed the enabled Gemini text models and ordered fallback list. The saved `data/model-config.json` text order overrides both at startup. |
-| `GEMROUTER_DEFAULT_MODEL`, `GEMROUTER_DIRECT_MODELS` | Seed the direct catalog and its leading model. Current chat and Responses parsers map an omitted model to the first built-in text ID (`gemini-4-hydrogen`). If that ID is unavailable under app policy, the handler selects an authorized candidate from the runtime order. |
+| `GEMROUTER_DEFAULT_MODEL`, `GEMROUTER_DIRECT_MODELS` | Seed the direct catalog and its leading model. Current chat and Responses parsers map an omitted model to the first configured text fallback (by default `gemini-4-helium`). If that ID is unavailable under app policy, the handler selects an authorized candidate from the runtime order. |
 | `GEMROUTER_FREE_TIER_AUDIO_MODELS`, `GEMROUTER_FREE_TIER_EMBEDDING_MODELS` | Describe model families for the free-tier inventory. Dedicated local Ollama endpoints have independent model settings. |
 | `GEMROUTER_FREE_TIER_POLICY_ENABLED`, `GEMROUTER_FREE_TIER_REFRESH_MS`, `GEMROUTER_FREE_TIER_PRICING_URL`, `GEMROUTER_FREE_TIER_PARSE_MODEL`, `GEMROUTER_FREE_TIER_POLICY_PATH` | Pricing monitor enabled by default, 24-hour interval, Google pricing page, a configured fallback model and `data/free-tier-policy.json`. Refresh can perform network access and model inference. |
 | `GEMROUTER_COMPAT_DEFAULT_SURFACE`, `GEMROUTER_COMPAT_ENABLED_SURFACES` | Seed the surface policy. Defaults to `gemrouter` and all four surfaces (`gemrouter,openai,deepseek,ollama`). Saved `compatibility.json` takes precedence. |
-| `GEMROUTER_BACKEND_ORDER` | Defaults to `gemini-api`. Eligible providers, model family, explicit backend preference and app policy also influence dispatch. Hydrogen gives the authorized Gemini downgrade chain first use of the request budget. |
+| `GEMROUTER_BACKEND_ORDER` | Defaults to `gemini-api`. Eligible providers, model family, explicit backend preference and app policy also influence dispatch. Helium and Hydrogen give the authorized Gemini fallback chain first use of the request budget. |
 
-Hydrogen leads the built-in Gemini chat chain, followed by `gemini-3.8-flash`. Decision 1 uses its own route and quota. The router filters retired model IDs against its [model policy](../src/lib/models.ts). See [routing behavior](routing.md) and the [Gemini account census](gemini-account-census.md).
+The built-in Gemini chat order starts with `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8-flash`. When upgrading an existing deployment, check the saved order in **Routed Models**, account allowlists and app grants. Update clients that explicitly select Hydrogen if they should start with Helium. For generated environments, edit the source profile and regenerate the runtime file.
+
+Configure `visionModels` for native Gemini generation, Vision and Live. Configure `decisionModels` for Decisions. Both are app-specific and separate from the text list. [Desktop setup](desktop.md)
+
+The router filters retired model IDs against its [model policy](../src/lib/models.ts). See [routing behavior](routing.md) and the [Gemini account census](gemini-account-census.md).
 
 ### Thinking and output
 
-`GEMROUTER_THINKING_LEVEL` accepts `minimal` (default), `low`, `medium`, `high` or `xhigh`. Gemini 4 Hydrogen maps `minimal` to `low`. Gemini 3.7 and 3.8 Flash also use `low` for that setting, and models below Hydrogen map `xhigh` to `high` where levels apply. Hydrogen and 3.7/3.8 Flash omit the legacy temperature setting. Gemma omits thinking configuration. `GEMROUTER_THINKING_BUDGET` is a legacy numeric setting for compatible Gemini 2.5 models. `GEMROUTER_INCLUDE_THOUGHTS` controls the provider request; the Gemini adapter excludes thought-tagged parts from returned text. `GEMROUTER_STRIP_REASONING` is parsed but does not switch off the adapter's text filtering.
+`GEMROUTER_THINKING_LEVEL` accepts `minimal` (default), `low`, `medium`, `high` or `xhigh`. Gemini 4 Helium and Hydrogen map `minimal` to `low`. Gemini 3.7 and 3.8 Flash also use `low` for that setting, and Flash models map `xhigh` to `high` where levels apply. Helium, Hydrogen and 3.7/3.8 Flash omit the legacy temperature setting. Gemma omits thinking configuration. `GEMROUTER_THINKING_BUDGET` is a legacy numeric setting for compatible Gemini 2.5 models. `GEMROUTER_INCLUDE_THOUGHTS` controls the provider request; the Gemini adapter excludes thought-tagged parts from returned text. `GEMROUTER_STRIP_REASONING` is parsed but does not switch off the adapter's text filtering.
 
 ## Optional providers
 
@@ -99,7 +103,7 @@ Hydrogen leads the built-in Gemini chat chain, followed by `gemini-3.8-flash`. D
 
 The inventory-backed provider reads `GEMROUTER_OLLAMA_INVENTORY_PATH` (default `ollama-model-inventory.json`). Use `GEMROUTER_OLLAMA_ENABLED` to control routing and `GEMROUTER_OLLAMA_MODELS` for the configured list. `GEMROUTER_OLLAMA_EXCLUDE_CLOUD_MODELS` defaults to true and `GEMROUTER_OLLAMA_MIN_PARAMETER_SCORE` to zero. Requests use `GEMROUTER_OLLAMA_TIMEOUT_MS` (default 120000). The streaming implementation buffers the response.
 
-A separate local instance handles vision and embeddings. Enable `GEMROUTER_OLLAMA_LOCAL_ENABLED` and set `GEMROUTER_OLLAMA_LOCAL_BASE_URL` (default `http://127.0.0.1:11434`) and `GEMROUTER_OLLAMA_LOCAL_EMBEDDING_MODEL` or `GEMROUTER_OLLAMA_LOCAL_VISION_MODEL`. The dedicated endpoints are `/v1/embeddings` and `/v1/vision`; both also have unversioned aliases. `GEMROUTER_OLLAMA_LOCAL_EMBEDDING_RPD` and `GEMROUTER_OLLAMA_LOCAL_VISION_RPD` are dashboard budgets. `0` means unlimited. Counters use `GEMROUTER_OLLAMA_LOCAL_USAGE_PATH` (default `data/ollama-local-usage.json`) and the timeout is `GEMROUTER_OLLAMA_LOCAL_TIMEOUT_MS` (120000).
+An optional local instance handles Ollama vision and embeddings. Gemini Vision uses its own app grants. Enable `GEMROUTER_OLLAMA_LOCAL_ENABLED` and set `GEMROUTER_OLLAMA_LOCAL_BASE_URL` (default `http://127.0.0.1:11434`) and `GEMROUTER_OLLAMA_LOCAL_EMBEDDING_MODEL` or `GEMROUTER_OLLAMA_LOCAL_VISION_MODEL`. The dedicated endpoints are `/v1/embeddings` and `/v1/vision`; both also have unversioned aliases. `GEMROUTER_OLLAMA_LOCAL_EMBEDDING_RPD` and `GEMROUTER_OLLAMA_LOCAL_VISION_RPD` are dashboard budgets. `0` means unlimited. Counters use `GEMROUTER_OLLAMA_LOCAL_USAGE_PATH` (default `data/ollama-local-usage.json`) and the timeout is `GEMROUTER_OLLAMA_LOCAL_TIMEOUT_MS` (120000).
 
 ### Agnes
 

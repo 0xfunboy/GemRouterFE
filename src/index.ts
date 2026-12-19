@@ -62,7 +62,9 @@ import {
   type OllamaGenerateRequest,
 } from './lib/ollama.js';
 import { createGeminiApiClient } from './llm/providers/gemini-api/client.js';
-import { GEMINI_DECISION_MODEL } from './llm/providers/gemini-api/decisions.js';
+import { registerGeminiLive, LIVE_MODELS } from './llm/geminiLive.js';
+import { ALL_VISION_MODELS, VISION_MODELS, visionPlan, openAiVision, type VisionResponse } from './llm/providers/gemini-api/vision.js';
+import { GEMINI_DECISION_MODELS } from './llm/providers/gemini-api/decisions.js';
 import { nextPacificDayStartMs } from './llm/providers/gemini-api/quotaLedger.js';
 import { createNvidiaClient } from './llm/providers/nvidia/client.js';
 import { buildNvidiaServableModelIds } from './llm/providers/nvidia/naming.js';
@@ -83,7 +85,7 @@ import { AuditLogger } from './store/audit.js';
 import { AdminSessionStore } from './store/adminSessions.js';
 import { AppStore, type ApiAppRecord } from './store/appStore.js';
 import { CompatibilityStore } from './store/compatibilityStore.js';
-import { InteractionStore } from './store/interactions.js';
+import { InteractionStore, interactionFamily } from './store/interactions.js';
 import { loadUiAsset, renderAppShell } from './ui.js';
 import { encodeSpeech, parseSpeechRequest, SpeechQueue, SPEECH_FORMATS, SPEECH_VOICES } from './lib/speech.js';
 
@@ -102,7 +104,7 @@ function knownGeminiTextModels(): string[] {
   return Object.keys(config.geminiApi.limits)
     .map((id) => id.toLowerCase())
     .filter((id) => /^(gemini|gemma)-/.test(id) && !isGeminiEmbeddingModelId(id) && !isGeminiTtsModelId(id)
-      && !isGeminiLiveModelId(id) && !isGeminiNativeAudioModelId(id) && id !== GEMINI_DECISION_MODEL);
+      && !isGeminiLiveModelId(id) && !isGeminiNativeAudioModelId(id) && !GEMINI_DECISION_MODELS.includes(id));
 }
 
 function applyModelConfig(orderedModels: string[]): void {
@@ -481,6 +483,7 @@ function setCorsHeaders(request: FastifyRequest, reply: FastifyReply): void {
       'Authorization',
       'Content-Type',
       'x-api-key',
+      'x-goog-api-key',
       'x-gemrouter-session',
       'x-gemrouter-user',
       'x-gemrouter-stateful',
@@ -549,6 +552,7 @@ function ensureAdminMutation(request: FastifyRequest, reply: FastifyReply, formC
 async function ensureClientAccess(
   request: FastifyRequest,
   reply: FastifyReply,
+  allowGoogleHeader = false,
 ): Promise<AuthenticatedClientAccess | null> {
   const reject = (statusCode: number, code: string, appId?: string): void => {
     // Count admission failures separately from inference. Never log supplied
@@ -557,7 +561,9 @@ async function ensureClientAccess(
       route: request.routeOptions.url ?? request.url.split('?')[0], statusCode,
       details: { code } });
   };
-  const token = getBearerToken(request);
+  const google = allowGoogleHeader ? request.headers['x-goog-api-key'] : undefined;
+  const bearer = getBearerToken(request);
+  const token = google === undefined ? bearer : !bearer && typeof google === 'string' ? google.trim() : null;
   if (!token) {
     reject(401, 'missing_api_key');
     sendError(reply, 401, {
@@ -638,7 +644,7 @@ function ensureModelAllowed(
 
 function isConfiguredTextModel(modelId: string): boolean {
   const normalized = normalizeModelId(modelId);
-  if (normalized === GEMINI_DECISION_MODEL || isGeminiTtsModelId(normalized)) return false;
+  if (GEMINI_DECISION_MODELS.includes(normalized) || isGeminiTtsModelId(normalized)) return false;
   if (config.freeTierPolicy.textModelIds.includes(normalized)) return true;
   return config.modelIds.map((model) => model.toLowerCase()).includes(normalized) &&
     !config.freeTierPolicy.audioModelIds.includes(normalized) &&
@@ -656,8 +662,11 @@ function resolveTextModelForApp(
   requestedModel: string,
 ): { model: string; requestedModel: string; policyFallbackReason?: string; allowedModelIds: string[]; nvidiaCandidateIds?: string[] } | null {
   const requested = normalizeModelId(requestedModel);
-  if (requested === GEMINI_DECISION_MODEL) {
-    throw new LLMProviderError('gemini_api_invalid_request', 'gemini-api', 'Use POST /v1beta/decisions for Gemini Decision 1.', { statusCode: 400 });
+  if (GEMINI_DECISION_MODELS.includes(requested)) {
+    throw new LLMProviderError('gemini_api_invalid_request', 'gemini-api', 'Use POST /v1beta/decisions for Gemini Decision models.', { statusCode: 400 });
+  }
+  if (isGeminiLiveModelId(requested) || isGeminiNativeAudioModelId(requested)) {
+    throw new LLMProviderError('gemini_api_invalid_request', 'gemini-api', 'Use the Gemini Live WebSocket for Live models.', { statusCode: 400 });
   }
   if (isGeminiTtsModelId(requested)) {
     throw new LLMProviderError('gemini_api_invalid_request', 'gemini-api', 'Use POST /v1/audio/speech for speech models.', { statusCode: 400 });
@@ -941,7 +950,7 @@ async function refreshFreeTierPolicyIfStale(force = false): Promise<FreeTierPoli
         allowedModelIds: config.freeTierPolicy.fallbackModelIds,
       });
       const parsed = extractJsonObject(response.content) ?? {};
-      const textModelIds = readStringList(parsed.textModelIds).filter((id) => id !== GEMINI_DECISION_MODEL);
+      const textModelIds = readStringList(parsed.textModelIds).filter((id) => !GEMINI_DECISION_MODELS.includes(id));
       const audioModelIds = readStringList(parsed.audioModelIds);
       const embeddingModelIds = readStringList(parsed.embeddingModelIds);
       const rawDiagnostics = ((geminiApiLlm.getDiagnostics?.() ?? {}) as Record<string, unknown>);
@@ -1307,6 +1316,8 @@ function mapLlmErrorToHttp(error: unknown): {
 }
 
 function classifyInteractionRoute(route: string): string {
+  const family = interactionFamily(route);
+  if (family !== 'standard') return family;
   if (route.includes('/audio/speech') || /\/(?:admin\/)?tts(?:\?|$)/.test(route)) return 'tts';
   if (route.includes('/images/generations')) return 'images';
   if (route.includes('/embeddings') || route.includes('/api/embed')) return 'embeddings';
@@ -1421,8 +1432,6 @@ function buildAppPickerModelCatalog(geminiApi: Record<string, unknown>): Array<R
     supportedGenerationMethods: ['generateContent'], capabilities: inferModelCapabilities(id, ['generateContent']),
   }));
   const providerEntries = [...buildAdminModelCatalog(geminiApi), ...embeddingEntries, ...speechEntries, ...buildNvidiaCatalogEntries(),
-    { id: GEMINI_DECISION_MODEL, displayName: 'Gemini Decision 1', provider: 'gemini-api',
-      supportedGenerationMethods: ['createDecision'], capabilities: { chat: false, decisions: true } },
     ...codexLlm.models().map((model) => ({ id: model.model, provider: 'codex', displayName: model.displayName,
       supportedReasoningEfforts: model.supportedReasoningEfforts, available: true, capabilities: { chat: true } }))];
   const byId = new Map(
@@ -1431,7 +1440,7 @@ function buildAppPickerModelCatalog(geminiApi: Record<string, unknown>): Array<R
   const agnesImageModels = new Set(config.agnes.imageModels);
   const agnesVideoModels = new Set(config.agnes.videoModels);
 
-  return config.modelIds.map((modelId) => {
+  return config.modelIds.filter((id) => !GEMINI_DECISION_MODELS.includes(id)).map((modelId) => {
     const normalized = modelId.trim().toLowerCase();
     const providerEntry = byId.get(normalized);
     if (providerEntry) return providerEntry;
@@ -1659,6 +1668,7 @@ function buildGuestSummary() {
         rpdWindow: 'America/Los_Angeles',
       },
     },
+    ...mediaCatalog(),
     speech: { models: config.speech.modelIds, queue: speechQueue.snapshot() },
     ollamaLocal: config.ollamaLocal.enabled
       ? { enabled: true, models: ollamaLocalLlm.usage(), rpdResetAt: new Date(nextPacificDayStartMs()).toISOString() }
@@ -1744,8 +1754,7 @@ function getRuntimeSnapshot(
       ...buildCompatibleSurfaceModelIds(geminiApiDiagnostics, 'chat-or-image'),
       ...(geminiApiAvailable ? config.freeTierPolicy.embeddingModelIds : []),
       ...geminiApiLlm.speechModels(config.speech.modelIds),
-      ...(config.geminiApi.enabled && config.geminiApi.keys.some((key) =>
-        key.enabled && (!key.models?.length || key.models.includes(GEMINI_DECISION_MODEL))) ? [GEMINI_DECISION_MODEL] : []),
+      ...mediaCatalog().decision.models,
       ...(Array.isArray(ollamaDiagnostics.models)
         ? (ollamaDiagnostics.models as Record<string, unknown>[]).map((model) => String(model.id ?? '').trim()).filter(Boolean)
         : []),
@@ -1799,7 +1808,16 @@ function unknownAllowedModels(values: unknown): string[] {
   )];
 }
 
-function validateCodexAppPolicy(body: Record<string, unknown>): void {
+function validateAppPolicy(body: Record<string, unknown>): void {
+  for (const [key, catalog] of [['visionModels', ALL_VISION_MODELS], ['decisionModels', GEMINI_DECISION_MODELS]] as const) {
+    const models = body[key];
+    if (models !== undefined && (!Array.isArray(models) || models.some((id) => !catalog.includes(id)))) {
+      throw Object.assign(new Error('Invalid model list: ' + key), { statusCode: 400 });
+    }
+  }
+  if (Array.isArray(body.allowedModels) && body.allowedModels.some((id) => GEMINI_DECISION_MODELS.includes(id))) {
+    throw Object.assign(new Error('Use decisionModels for Decision grants.'), { statusCode: 400 });
+  }
   if (['codexEnabled', 'codexFallbackEnabled'].some((key) => body[key] !== undefined && typeof body[key] !== 'boolean')
     || (body.codexAccountId !== undefined && body.codexAccountId !== null && body.codexAccountId !== 'account-1' && body.codexAccountId !== 'account-2' && body.codexAccountId !== 'account-3')
     || (body.codexAccountFallbackEnabled !== undefined && body.codexAccountFallbackEnabled !== null && typeof body.codexAccountFallbackEnabled !== 'boolean')
@@ -1850,7 +1868,7 @@ async function handleModelsRequest(
           object: 'model',
           created: 0,
           owned_by: PROJECT_NAME,
-          ...(modelId === GEMINI_DECISION_MODEL ? { endpoint: '/v1beta/decisions' } : {}),
+          ...(GEMINI_DECISION_MODELS.includes(modelId) ? { endpoint: '/v1beta/decisions' } : {}),
           ...(isGeminiTtsModelId(modelId) ? { endpoint: '/v1/audio/speech' } : {}),
         })),
     };
@@ -1890,6 +1908,14 @@ function buildProviderRuntimeResponse(request: FastifyRequest, clientApp?: Authe
 // Dedicated vision endpoint. Authenticated like any client call, but deliberately kept
 // OUTSIDE the chat rate-limit / concurrency / priority queue so vision is its own flow.
 // Always serves the configured local vision model; never touches Gemini.
+async function dispatchVision(request: FastifyRequest<{ Body: ChatCompletionsRequest }>, reply: FastifyReply) {
+  const model = String(request.body?.model ?? '').trim();
+  if (VISION_MODELS.includes(model) || !config.ollamaLocal.enabled || (model && model !== config.ollamaLocal.visionModel)) {
+    return handleGeminiMedia(request, reply, VISION_MODELS.includes(model) ? model : '', 'openai');
+  }
+  return handleVisionRequest(request, reply);
+}
+
 async function handleVisionRequest(
   request: FastifyRequest<{ Body: ChatCompletionsRequest }>,
   reply: FastifyReply,
@@ -3345,6 +3371,7 @@ app.get('/admin/summary', async (request, reply) => {
     llm: llmSnapshot,
     models: buildCompatibleSurfaceModelIds(geminiApiSnapshot, 'chat-or-image'),
     modelCatalog: buildAppPickerModelCatalog(geminiApiSnapshot),
+    ...mediaCatalog(),
     speech: { models: config.speech.modelIds, voices: SPEECH_VOICES, formats: SPEECH_FORMATS, queue: speechQueue.snapshot() },
     freeTierPolicy: {
       ...freeTierPolicyState,
@@ -3751,11 +3778,11 @@ app.post<{
   };
 });
 
-app.get('/admin/interactions', async (request, reply) => {
+app.get<{ Querystring: { family?: string; appId?: string } }>('/admin/interactions', async (request, reply) => {
   if (!ensureAdmin(request, reply)) return reply;
   return {
     ok: true,
-    ...interactions.summary(100),
+    ...interactions.summary(100, request.query),
   };
 });
 
@@ -4382,39 +4409,148 @@ app.post<{ Body: { model?: string; prompt?: unknown } }>('/api/embeddings', asyn
     access.release();
   }
 });
-app.post('/v1beta/decisions', async (request, reply) => {
-  const access = await ensureClientAccess(request, reply);
+const mediaOptions = { bodyLimit: 16 * 1024 * 1024 };
+
+function mediaCatalog() {
+  const available = (models: string[]) => config.geminiApi.enabled ? geminiApiLlm.availableModels(models) : [];
+  return { vision: { models: available(ALL_VISION_MODELS) }, decision: { models: available(GEMINI_DECISION_MODELS) } };
+}
+
+app.get('/v1beta/models', async (request, reply) => {
+  const access = await ensureClientAccess(request, reply, true);
   if (!access) return reply;
-  const model = GEMINI_DECISION_MODEL;
-  const route = '/v1beta/decisions';
-  const interaction = { request, route, model, appRecord: access.app, messages: [] };
   try {
-    if (!config.geminiApi.enabled) {
-      return sendError(reply, 503, { message: 'Gemini API is disabled.', type: 'server_error', code: 'backend_disabled' });
+    const { vision, decision } = mediaCatalog();
+    return { models: [
+      ...vision.models.filter((id) => access.app.visionModels?.includes(id)),
+      ...decision.models.filter((id) => access.app.decisionModels?.includes(id)),
+    ].map((id) => ({ name: 'models/' + id, displayName: id,
+      supportedGenerationMethods: LIVE_MODELS.includes(id) ? ['bidiGenerateContent']
+        : GEMINI_DECISION_MODELS.includes(id) ? ['createDecision'] : ['generateContent', 'streamGenerateContent'] })) };
+  } finally { access.release(); }
+});
+
+async function handleGeminiMedia(request: FastifyRequest, reply: FastifyReply, requestedModel: string,
+  mode: 'decision' | 'openai' | 'native' | 'sse') {
+  const access = await ensureClientAccess(request, reply, true);
+  if (!access) return reply;
+  const decision = mode === 'decision';
+  const route = mode === 'native' || mode === 'sse'
+    ? '/v1beta/models/' + requestedModel + (mode === 'sse' ? ':streamGenerateContent' : ':generateContent')
+    : request.routeOptions.url!;
+  const interaction = { request, route, requestedModel, appRecord: access.app, messages: [], provider: 'gemini-api' };
+  let model = requestedModel;
+  let fallbackReason: string | undefined;
+  let started = false;
+  const denied = (code: string, status: number, message: string) => {
+    recordInteraction({ ...interaction, model, status: 'failed', statusCode: status, error: code });
+    return sendError(reply, status, { message, code, type: status === 403 ? 'permission_error' : 'invalid_request_error' });
+  };
+  try {
+    if (!config.geminiApi.enabled) return denied('backend_disabled', 503, 'Gemini API is disabled.');
+    const ids = decision ? GEMINI_DECISION_MODELS : VISION_MODELS;
+    if (!ids.includes(model)) return denied('unknown_model', 400, 'Unsupported model for this endpoint.');
+    const grants = (decision ? access.app.decisionModels : access.app.visionModels) ?? [];
+    if (!grants.includes(model)) return denied('model_not_allowed', 403, 'Model not enabled for this app and endpoint.');
+    const input = mode === 'openai' ? openAiVision(request.body) : request.body;
+    const plan = decision ? ids.slice(ids.indexOf(model)).filter((id) => grants.includes(id)) : visionPlan(model, grants, input);
+    if (!plan.length) return denied('unsupported_tool', 400, 'This model does not support Computer Use.');
+    // Freefall times out after 30s for Decisions/STT and 60s for streaming.
+    const budget = mode === 'sse' ? 54_000 : 28_000;
+    const until = Date.now() + budget;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(budget)]);
+    const emit = mode === 'sse' ? (frame: VisionResponse) => {
+      if (!started) {
+        reply.hijack();
+        for (const [name, value] of Object.entries(reply.getHeaders())) if (value !== undefined) reply.raw.setHeader(name, value);
+        reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no',
+          'x-gemrouter-backend': 'gemini-api', 'x-gemrouter-backend-model': model });
+        started = true;
+      }
+      reply.raw.write('data: ' + JSON.stringify(frame) + '\n\n');
+    } : undefined;
+    for (const [index, id] of plan.entries()) {
+      model = id;
+      try {
+        const remaining = Math.max(1, until - Date.now());
+        const share = Math.floor(remaining / Math.min(3, plan.length - index));
+        const attempt = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, share))]);
+        const result = decision
+          ? await geminiApiLlm.decide({ ...(input as object), model }, attempt)
+          : await geminiApiLlm.generateVision(model, input, attempt, emit);
+        const { body, keyId, quotaGroup } = result;
+        const u = 'answers' in body ? body.usage : undefined;
+        const v = 'answers' in body ? undefined : body.usageMetadata;
+        const prompt = u?.total_input_tokens ?? v?.promptTokenCount;
+        const total = u?.total_tokens ?? v?.totalTokenCount;
+        const completion = total !== undefined && prompt !== undefined ? Math.max(0, total - prompt)
+          : u?.total_output_tokens ?? v?.candidatesTokenCount ?? 0;
+        const usage = prompt === undefined ? undefined : { prompt_tokens: prompt, completion_tokens: completion,
+          total_tokens: total ?? prompt + completion };
+        recordInteraction({ ...interaction, status: 'succeeded', model, statusCode: 200, usage,
+          response: { backend: 'gemini-api', backendModel: model, apiKeyId: keyId, quotaGroup, fallbackReason } });
+        if (started) { reply.raw.end(); return reply; }
+        reply.header('x-gemrouter-backend', 'gemini-api').header('x-gemrouter-backend-model', model);
+        if (mode !== 'openai' || 'answers' in body) return body;
+        const candidate = body.candidates?.[0];
+        const text = candidate?.content?.parts?.filter((part) => !part.thought).map((part) => part.text ?? '').join('') ?? '';
+        return buildChatCompletionResponse({ model, text, usage, finishReason: candidate?.finishReason === 'MAX_TOKENS'
+          ? 'length' : body.promptFeedback?.blockReason || candidate?.finishReason === 'SAFETY' ? 'content_filter' : 'stop' });
+      } catch (error) {
+        if (started || signal.aborted || index + 1 >= plan.length || !(error instanceof LLMProviderError)
+          || !error.options.fallbackEligible || error.code === 'gemini_api_invalid_request') throw error;
+        fallbackReason = error.code;
+      }
     }
-    if (!ensureModelAllowed(reply, access.app, model)) return reply;
-    const { body, keyId, quotaGroup } = await geminiApiLlm.decide(request.body, request.signal);
-    const tokens = body.usage;
-    const usage = tokens?.total_input_tokens === undefined ? undefined : {
-      prompt_tokens: tokens.total_input_tokens,
-      completion_tokens: tokens.total_output_tokens ?? 0,
-      total_tokens: tokens.total_tokens ?? tokens.total_input_tokens + (tokens.total_output_tokens ?? 0),
-    };
-    recordInteraction({ ...interaction, status: 'succeeded', statusCode: 200, provider: 'gemini-api', usage,
-      response: { backend: 'gemini-api', backendModel: model, apiKeyId: keyId, quotaGroup } });
-    reply.header('x-gemrouter-backend', 'gemini-api').header('x-gemrouter-backend-model', model);
-    return body;
+    return denied('model_not_allowed', 403, 'No permitted candidate.');
   } catch (error) {
     const http = mapLlmErrorToHttp(error);
-    recordInteraction({ ...interaction, status: 'failed', statusCode: http.statusCode, llmError: error, error: http.code });
-    return sendError(reply, http.statusCode, { message: http.message, type: http.type, code: http.code });
-  } finally {
-    access.release();
-  }
+    recordInteraction({ ...interaction, model, status: 'failed', statusCode: http.statusCode, llmError: error, error: http.code });
+    if (started) {
+      // The client must discard an interrupted turn. Do not retry a partially emitted action.
+      if (!reply.raw.destroyed) reply.raw.end('data: ' + JSON.stringify({ error: {
+        code: http.statusCode, status: 'UNAVAILABLE', message: 'Interrupted Gemini response.' } }) + '\n\n');
+      return reply;
+    }
+    return sendError(reply, http.statusCode, { message: http.statusCode === 400 ? http.message : 'Gemini request failed.',
+      type: http.type, code: http.code });
+  } finally { access.release(); }
+}
+
+app.post<{ Params: { action: string } }>('/v1beta/models/:action', mediaOptions, async (request, reply) => {
+  const match = /^([a-z0-9.-]{1,64}):(streamGenerateContent|generateContent)$/.exec(request.params.action);
+  if (!match) return sendError(reply, 404, { message: 'Unknown method.', type: 'invalid_request_error', code: 'unknown_method' });
+  return handleGeminiMedia(request, reply, match[1], match[2] === 'streamGenerateContent' ? 'sse' : 'native');
+});
+
+app.post<{ Body: { model?: string } }>('/v1beta/decisions', mediaOptions, async (request, reply) =>
+  handleGeminiMedia(request, reply, GEMINI_DECISION_MODELS.find((id) => id === request.body?.model) ?? '', 'decision'));
+
+registerGeminiLive(app, {
+  resources: geminiApiLlm.mediaResources,
+  authorize(key, request) {
+    if (!config.geminiApi.enabled) return 503;
+    const client = appStore.verify(key);
+    if (!client) return 401;
+    const models = LIVE_MODELS.filter((model) => client.visionModels?.includes(model));
+    if (!models.length || !appStore.isOriginAllowedForApp(client, request.headers.origin)) return 403;
+    if (!appStore.consumeRateLimit(client)) return 429;
+    const release = appStore.tryAcquireConcurrency(client);
+    return release ? { appId: client.id, models, release } : 429;
+  },
+  record(event) {
+    const { appId, route, requestedModel, model, keyId, quotaGroup, latencyMs, statusCode, errorCode } = event;
+    interactions.record({ appId, appName: appStore.findById(appId)?.name ?? appId, route, requestedModel,
+      model, backendModel: model, apiKeyId: keyId, quotaGroup, latencyMs, statusCode, error: errorCode,
+      prompt: '', provider: 'gemini-api', status: errorCode || statusCode >= 400 ? 'failed' : 'succeeded',
+      usage: { prompt_tokens: event.promptTokens, completion_tokens: event.completionTokens,
+        total_tokens: event.promptTokens + event.completionTokens } });
+  },
 });
 app.post<{ Body: { model?: string; input?: unknown; dimensions?: number } }>('/embeddings', async (request, reply) => handleEmbeddingsRequest(request, reply));
-app.post<{ Body: ChatCompletionsRequest }>('/v1/vision', async (request, reply) => handleVisionRequest(request, reply));
-app.post<{ Body: ChatCompletionsRequest }>('/vision', async (request, reply) => handleVisionRequest(request, reply));
+app.post<{ Body: ChatCompletionsRequest }>('/v1/vision', mediaOptions, dispatchVision);
+app.post<{ Body: ChatCompletionsRequest }>('/vision', mediaOptions, dispatchVision);
 
 // Agnes AI video generation. Authenticated; submits the task and polls to completion, then
 // returns the finished video URL (synchronous from the caller's point of view).
@@ -4497,7 +4633,7 @@ app.get('/api/tags', async (request, reply) => {
       ? runtime.models.map((model) => String(model).trim()).filter(Boolean)
       : config.modelIds;
     const allowedModels = runtimeModels.filter((modelId) =>
-      modelId !== GEMINI_DECISION_MODEL && appStore.isModelAllowed(access.app, modelId),
+      !GEMINI_DECISION_MODELS.includes(modelId) && appStore.isModelAllowed(access.app, modelId),
     );
     return buildOllamaTagsResponse(allowedModels);
   } finally {
@@ -4511,7 +4647,7 @@ app.post<{ Body: { name?: string; model?: string } }>('/api/show', async (reques
   if (!access) return reply;
   try {
     const requestedModel = normalizeModelId(String(request.body?.name ?? request.body?.model ?? '').trim() || undefined);
-    if (requestedModel === GEMINI_DECISION_MODEL) return sendError(reply, 404, {
+    if (GEMINI_DECISION_MODELS.includes(requestedModel)) return sendError(reply, 404, {
       message: 'This model is served by /v1beta/decisions.', type: 'invalid_request_error', code: 'model_not_found',
     });
     if (!ensureModelAllowed(reply, access.app, requestedModel)) return reply;
@@ -4552,6 +4688,8 @@ app.post<{
     codexAccountId?: 'account-1' | 'account-2' | 'account-3' | null;
     codexAccountFallbackEnabled?: boolean | null;
     allowedModels?: string[];
+    visionModels?: string[];
+    decisionModels?: string[];
     sessionNamespace?: string;
     rateLimitPerMinute?: number;
     maxConcurrency?: number;
@@ -4560,7 +4698,7 @@ app.post<{
 }>('/admin/apps', async (request, reply) => {
   if (!ensureAdminMutation(request, reply)) return reply;
   const body = request.body ?? {};
-  validateCodexAppPolicy(body);
+  validateAppPolicy(body);
   // Custom API key field, two modes:
   //  - a full key (e.g. "myapp_ab12…")  → stored verbatim
   //  - a bare prefix ending in "_" (e.g. "esempio_") → a fresh random suffix is appended,
@@ -4592,6 +4730,7 @@ app.post<{
     });
   }
   const created = appStore.create({
+    visionModels: body.visionModels, decisionModels: body.decisionModels,
     codexEnabled: body.codexEnabled, codexReasoningEffort: body.codexReasoningEffort, codexFallbackEnabled: body.codexFallbackEnabled,
     codexAccountId: body.codexAccountId, codexAccountFallbackEnabled: body.codexAccountFallbackEnabled,
     name: String(body.name ?? '').trim() || 'local-app',
@@ -4599,7 +4738,7 @@ app.post<{
     modelAccess,
     allowedModels: modelAccess === 'all'
       ? config.modelIds
-      : normalizeAllowedModels(body.allowedModels, body.modelAccess === 'custom' ? [] : config.bootstrapApp.allowedModels),
+      : normalizeAllowedModels(body.allowedModels, body.modelAccess === 'custom' || body.visionModels || body.decisionModels ? [] : config.bootstrapApp.allowedModels),
     sessionNamespace: String(body.sessionNamespace ?? body.name ?? 'local-app'),
     rateLimitPerMinute:
       typeof body.rateLimitPerMinute === 'number' ? body.rateLimitPerMinute : config.bootstrapApp.rateLimitPerMinute,
@@ -4637,6 +4776,8 @@ app.put<{
     codexAccountId?: 'account-1' | 'account-2' | 'account-3' | null;
     codexAccountFallbackEnabled?: boolean | null;
     allowedModels?: string[];
+    visionModels?: string[];
+    decisionModels?: string[];
     sessionNamespace?: string;
     rateLimitPerMinute?: number;
     maxConcurrency?: number;
@@ -4644,7 +4785,7 @@ app.put<{
 }>('/admin/apps/:id', async (request, reply) => {
   if (!ensureAdminMutation(request, reply)) return reply;
   const body = request.body ?? {};
-  validateCodexAppPolicy(body);
+  validateAppPolicy(body);
   if (body.modelAccess !== undefined && body.modelAccess !== 'all' && body.modelAccess !== 'custom') {
     return sendError(reply, 400, {
       message: 'modelAccess must be "all" or "custom"',
@@ -4670,6 +4811,7 @@ app.put<{
     });
   }
   const updated = appStore.update(request.params.id, {
+    visionModels: body.visionModels, decisionModels: body.decisionModels,
     codexEnabled: body.codexEnabled, codexReasoningEffort: body.codexReasoningEffort, codexFallbackEnabled: body.codexFallbackEnabled,
     codexAccountId: body.codexAccountId, codexAccountFallbackEnabled: body.codexAccountFallbackEnabled,
     name: typeof body.name === 'string' ? body.name : undefined,
@@ -4678,7 +4820,7 @@ app.put<{
     allowedModels: modelAccess === 'all'
       ? config.modelIds
       : Array.isArray(body.allowedModels)
-        ? normalizeAllowedModels(body.allowedModels, body.modelAccess === 'custom' ? [] : config.bootstrapApp.allowedModels)
+        ? normalizeAllowedModels(body.allowedModels, body.modelAccess === 'custom' || body.visionModels || body.decisionModels ? [] : config.bootstrapApp.allowedModels)
         : undefined,
     sessionNamespace: typeof body.sessionNamespace === 'string' ? body.sessionNamespace : undefined,
     rateLimitPerMinute: typeof body.rateLimitPerMinute === 'number' ? body.rateLimitPerMinute : undefined,

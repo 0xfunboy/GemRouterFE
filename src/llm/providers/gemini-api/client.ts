@@ -3,6 +3,7 @@ import { decodeSpeechWav, SPEECH_MODELS } from '../../../lib/speech.js';
 
 import {
   DEFAULT_DIRECT_MODEL_IDS,
+  isGemini4ReasoningModel,
   isGeminiEmbeddingModelId,
   isGeminiImageGenerationModelId,
   isGeminiLiveModelId,
@@ -16,7 +17,8 @@ import { applySemanticPrompt, normalizeSemanticOutput } from '../../../lib/seman
 import { LLMHedgeCancelled } from '../../errors.js';
 import { GeminiAccountModelCatalog } from './accountCatalog.js';
 import { fetchGeminiCatalog, geminiAccessDenial } from './catalogApi.js';
-import { GEMINI_DECISION_MODEL, encodeDecisionRequest, isDecisionResponse, validateDecisionRequest, type GeminiDecisionResult } from './decisions.js';
+import { encodeVisionRequest, readVisionResponse, VISION_MODELS, type VisionResult, type VisionResponse } from './vision.js';
+import { GEMINI_DECISION_MODELS, encodeDecisionRequest, isDecisionResponse, validateDecisionRequest, type GeminiDecisionResult } from './decisions.js';
 import { GeminiApiProviderError } from './errors.js';
 import { GeminiApiKeyPool, type GeminiApiKeyReservation, type GeminiApiLocalBackpressure } from './keyPool.js';
 import { GeminiApiModelDiscovery } from './modelDiscovery.js';
@@ -128,8 +130,8 @@ const LOCAL_BACKPRESSURE_MAX_WAIT_MS = 20_000;
 // successful downgrade by more than 50s. Cap only candidates which still have a
 // fallback; the final candidate retains the remaining global deadline.
 const GEMINI_EARLY_ATTEMPT_TIMEOUT_MS = 15_000;
-// Even at low thinking, a successful Hydrogen response can take over 25s.
-const HYDROGEN_ATTEMPT_TIMEOUT_MS = 45_000;
+// Even at low thinking, a successful Gemini 4 response can take over 25s.
+const GEMINI4_ATTEMPT_TIMEOUT_MS = 45_000;
 const REQUEST_DEADLINE_RESERVE_MS = 1_000;
 export const GEMINI_MAX_UPSTREAM_ATTEMPTS_PER_REQUEST = 6;
 // Initial quota-group attempt plus at most two account rotations.
@@ -179,9 +181,9 @@ export function buildGeminiThinkingConfig(modelId: string | undefined, opts?: LL
   }
   const includeThoughts = opts?.thinking?.includeThoughts === true;
   const requestedLevel = opts?.thinking?.thinkingLevel ?? 'minimal';
-  // Hydrogen supports low through xhigh. Flash 3.7/3.8 accepts low through high.
-  const level = requestedLevel === 'xhigh' && model !== 'gemini-4-hydrogen' ? 'high' : requestedLevel;
-  if (model === 'gemini-4-hydrogen' || /^gemini-3\.(?:7|8)-flash/i.test(model)) {
+  // Gemini 4 supports low through xhigh. Flash 3.7/3.8 accepts low through high.
+  const level = requestedLevel === 'xhigh' && !isGemini4ReasoningModel(model) ? 'high' : requestedLevel;
+  if (isGemini4ReasoningModel(model) || /^gemini-3\.(?:7|8)-flash/i.test(model)) {
     return {
       includeThoughts,
       thinkingLevel: level === 'minimal' ? 'low' : level,
@@ -225,11 +227,11 @@ export function buildGeminiGenerationBody(messages: LLMMessage[], opts?: LLMOpti
     };
   }
   const generationConfig: Record<string, unknown> = {};
-  // Hydrogen and 3.8 Flash (also served by the 3.7 alias) use provider sampling.
+  // Gemini 4 and 3.8 Flash (also served by the 3.7 alias) use provider sampling.
   const model = normalizeGeminiApiModel(opts?.model);
   if (
     typeof opts?.temperature === 'number' &&
-    model !== 'gemini-4-hydrogen' &&
+    !isGemini4ReasoningModel(model) &&
     !/^gemini-3\.(?:7|8)-flash/i.test(model)
   ) {
     generationConfig.temperature = opts.temperature;
@@ -581,7 +583,7 @@ function isTextFallbackModelCandidate(
 ): boolean {
   if (!String(modelId).trim()) return false;
   if (!/^(?:gemini|gemma)-/i.test(normalizeGeminiApiModel(modelId))) return false;
-  if (isRetiredGeminiModelId(modelId) || normalizeGeminiApiModel(modelId) === GEMINI_DECISION_MODEL) return false;
+  if (isRetiredGeminiModelId(modelId) || GEMINI_DECISION_MODELS.includes(normalizeGeminiApiModel(modelId))) return false;
   if (isGeminiImageGenerationModelId(modelId)) return false;
   if (isGeminiLiveModelId(modelId)) return false;
   if (isGeminiEmbeddingModelId(modelId)) return false;
@@ -604,7 +606,8 @@ export function buildGeminiModelAttemptPlan(input: {
   pureImageRequest?: boolean;
 }): string[] {
   const requested = normalizeGeminiApiModel(input.requestedModelId);
-  if (isRetiredGeminiModelId(requested) || requested === GEMINI_DECISION_MODEL) return [];
+  if (isRetiredGeminiModelId(requested) || GEMINI_DECISION_MODELS.includes(requested)
+    || isGeminiLiveModelId(requested) || isGeminiNativeAudioModelId(requested)) return [];
   const explicitAllowlist = Array.isArray(input.allowedModelIds);
   const requestedIsGeminiProviderModel = /^(?:gemini|gemma)-/i.test(requested);
   const requestedAllowedByPolicy = !explicitAllowlist || (input.allowedModelIds ?? [])
@@ -691,9 +694,9 @@ export function computeGeminiAttemptTimeoutMs(input: {
   const remainingMs = Math.max(1_000, input.deadline - now);
   const providerCap = effectiveRequestTimeoutMs(input.providerTimeoutMs);
   if (input.remainingModels <= 0) return Math.max(1_000, Math.min(providerCap, remainingMs));
-  if (input.attemptModel === 'gemini-4-hydrogen') {
-    // Hydrogen often needs longer than Flash, even as a fallback. Reserve half the remaining budget for later models.
-    return Math.max(1_000, Math.min(providerCap, HYDROGEN_ATTEMPT_TIMEOUT_MS, Math.floor(remainingMs / 2)));
+  if (isGemini4ReasoningModel(input.attemptModel)) {
+    // Gemini 4 often needs longer than Flash, even as a fallback. Reserve half the remaining budget for later models.
+    return Math.max(1_000, Math.min(providerCap, GEMINI4_ATTEMPT_TIMEOUT_MS, Math.floor(remainingMs / 2)));
   }
   // Preserve time for later model candidates. An early model can no longer occupy a
   // large share of the 75s router deadline; the last candidate keeps the remaining time.
@@ -827,7 +830,12 @@ export interface GeminiEmbeddingClient {
   ) => Promise<GeminiEmbeddingResult>;
 }
 
-type GeminiDecisionClient = { decide: (input: unknown, signal?: AbortSignal) => Promise<GeminiDecisionResult> };
+type GeminiDecisionClient = {
+  availableModels(modelIds: string[]): string[];
+  mediaResources(): { config: GeminiApiProviderConfig; keyPool: GeminiApiKeyPool; ledger: GeminiApiQuotaLedger };
+  generateVision(model: string, input: unknown, signal?: AbortSignal, emit?: (frame: VisionResponse) => void): Promise<VisionResult>;
+  decide: (input: unknown, signal?: AbortSignal) => Promise<GeminiDecisionResult>;
+};
 
 interface GeminiSpeechClient {
   speechModels(modelIds: string[]): string[];
@@ -1119,9 +1127,9 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
             model,
             requestId: reservation.requestId,
           });
-          const response = await fetch(withKey(endpoint, dispatchedKey), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+          const response = await fetch(endpoint, {
+            method: 'POST', redirect: 'error',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': dispatchedKey },
             body: JSON.stringify(buildGeminiGenerationBody(messages, effectiveOptions)),
             signal: attemptFetchSignal(computeGeminiAttemptTimeoutMs({
               providerTimeoutMs: config.timeoutMs,
@@ -1384,7 +1392,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
   async function dispatchDecision(
     request: ReturnType<typeof validateDecisionRequest>, body: string, reservation: GeminiApiKeyReservation, signal: AbortSignal,
   ): Promise<GeminiDecisionResult> {
-    const model = GEMINI_DECISION_MODEL;
+    const model = request.model;
     const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/v1beta/decisions`;
     const { id: keyId, quotaGroup, key } = reservation.key;
     const event = { model, keyId, quotaGroup, requestId: reservation.requestId };
@@ -1408,6 +1416,31 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
     }
   }
 
+  async function withMediaKey<T>(model: string, estimatedTokens: number, callerSignal: AbortSignal | undefined,
+    dispatch: (reservation: GeminiApiKeyReservation, signal: AbortSignal) => Promise<T>): Promise<T> {
+    const deadline = AbortSignal.timeout(config.timeoutMs);
+    const signal = callerSignal ? AbortSignal.any([deadline, callerSignal]) : deadline;
+    const excludeKeyIds: string[] = [];
+    let previousError: GeminiApiProviderError | undefined;
+    while (true) {
+      signal.throwIfAborted();
+      let reservation: GeminiApiKeyReservation;
+      try {
+        reservation = keyPool.reserve(model, estimatedTokens, { excludeKeyIds });
+      } catch (error) {
+        throw previousError ?? error;
+      }
+      try {
+        return await dispatch(reservation, signal);
+      } catch (error) {
+        excludeKeyIds.push(reservation.key.id);
+        if (!(error instanceof GeminiApiProviderError) || !shouldRetryWithAnotherKey(error)
+          || excludeKeyIds.length >= GEMINI_MAX_KEY_FANOUT_PER_MODEL) throw error;
+        previousError = error;
+      }
+    }
+  }
+
   return {
     provider: 'gemini-api',
     get model() { return normalizeGeminiApiModel(config.fallbackModelIds[0]); },
@@ -1415,30 +1448,41 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
     async decide(input, callerSignal) {
       const request = validateDecisionRequest(input);
       const { body, estimatedTokens } = encodeDecisionRequest(request, config.limits[request.model]?.tpm);
-      const deadline = AbortSignal.timeout(config.timeoutMs);
-      const signal = callerSignal ? AbortSignal.any([deadline, callerSignal]) : deadline;
-      const excludeKeyIds: string[] = [];
-      let previousError: GeminiApiProviderError | undefined;
-      while (true) {
-        signal.throwIfAborted();
-        let reservation: GeminiApiKeyReservation;
-        try {
-          reservation = keyPool.reserve(request.model, estimatedTokens, { excludeKeyIds });
-        } catch (error) {
-          throw previousError ?? error;
-        }
-        try {
-          return await dispatchDecision(request, body, reservation, signal);
-        } catch (error) {
-          excludeKeyIds.push(reservation.key.id);
-          if (!(error instanceof GeminiApiProviderError) || !shouldRetryWithAnotherKey(error)
-            || excludeKeyIds.length >= GEMINI_MAX_KEY_FANOUT_PER_MODEL) throw error;
-          previousError = error;
-        }
-      }
+      return withMediaKey(request.model, estimatedTokens, callerSignal,
+        (reservation, signal) => dispatchDecision(request, body, reservation, signal));
     },
 
-    speechModels(modelIds: string[]): string[] {
+    mediaResources: () => ({ config, keyPool, ledger }),
+
+    async generateVision(model, input, callerSignal, emit) {
+      if (!VISION_MODELS.includes(model)) throw new GeminiApiProviderError('gemini_api_invalid_request',
+        'Unsupported vision model.', { statusCode: 400 });
+      const { body, estimatedTokens } = encodeVisionRequest(input, config.limits[model]?.tpm);
+      const endpoint = buildEndpoint(config, model, !!emit) + (emit ? '?alt=sse' : '');
+      return withMediaKey(model, estimatedTokens, callerSignal, async (reservation, signal) => {
+        const { id: keyId, quotaGroup, key } = reservation.key;
+        const event = { model, keyId, quotaGroup, requestId: reservation.requestId };
+        ledger.markDispatched(event);
+        try {
+          const response = await fetch(endpoint, { method: 'POST', body, signal, redirect: 'error',
+            headers: { 'x-goog-api-key': key, 'content-type': 'application/json' } });
+          if (!response.ok) {
+            const payload = await response.json().catch(() => null);
+            accountCatalog.observeInference(keyId, model, response.status, payload, key);
+            throw recordGeminiHttpFailure(response, payload, endpoint, model, reservation);
+          }
+          const result = await readVisionResponse(response, emit);
+          accountCatalog.observeInference(keyId, model, response.status, result, key);
+          ledger.markSuccess({ ...event, promptTokens: result.usageMetadata?.promptTokenCount,
+            upstreamHeaders: captureRateLimitHeaders(response) });
+          return { body: result, keyId, quotaGroup };
+        } catch (error) { throw normalizeError(error, endpoint, model, reservation, true); }
+      });
+    },
+
+    speechModels(modelIds: string[]): string[] { return this.availableModels(modelIds); },
+
+    availableModels(modelIds: string[]): string[] {
       return modelIds.filter((model) => config.keys.some((key) =>
         key.enabled && keyAllowsModel(key, model) && accountCatalog.allows(key.id, model)));
     },
@@ -1775,13 +1819,14 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
               supportedGenerationMethods: methods,
               chat: methods.includes('generateContent'),
               embed: methods.includes('embedContent') || methods.includes('asyncBatchEmbedContent'),
-              decisions: id === GEMINI_DECISION_MODEL && methods.includes('createDecision'),
+              live: methods.includes('bidiGenerateContent'),
+              decisions: GEMINI_DECISION_MODELS.includes(id) && methods.includes('createDecision'),
               routingAvailable: accountCatalog.allows(account.id, id)
                 && (!account.models?.length || account.models.includes(id)),
               limit,
             };
           })
-          .filter((model) => (model.chat || model.embed || model.decisions) && !isRetiredGeminiModelId(model.id))
+          .filter((model) => (model.chat || model.embed || model.decisions || model.live) && !isRetiredGeminiModelId(model.id))
           .sort((left, right) => left.id.localeCompare(right.id));
         return { ok: true, accountId, quotaGroup: account.quotaGroup, models };
       } catch (error) {
@@ -1804,7 +1849,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
       try {
         const entry = (await fetchGeminiCatalog(config, key)).find((m) => m.name === `models/${model}`);
         const flags = inferModelCapabilities(model, entry?.supportedGenerationMethods);
-        const decisionProbe = model === GEMINI_DECISION_MODEL && entry?.supportedGenerationMethods?.includes('createDecision')
+        const decisionProbe = GEMINI_DECISION_MODELS.includes(model) && entry?.supportedGenerationMethods?.includes('createDecision')
           ? validateDecisionRequest({ model, input: 'A blue ball.', questions: { blue: { type: 'noul', instructions: 'Is the ball blue?' } } })
           : null;
         if (!entry || (!decisionProbe && (!flags.chat || flags.imageGeneration))) return { ok: false, error: 'model_not_in_text_catalog' };
@@ -1827,7 +1872,7 @@ export function createGeminiApiClient(config: GeminiApiProviderConfig): LLMClien
         const response = await fetch(buildEndpoint(config, model), {
           method: 'POST', redirect: 'error', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
           body: JSON.stringify(buildGeminiGenerationBody(messages, { model, maxTokens: 128, thinking: { thinkingLevel: 'minimal' } })),
-          signal: AbortSignal.timeout(model === 'gemini-4-hydrogen'
+          signal: AbortSignal.timeout(isGemini4ReasoningModel(model)
             // Direct probes have no downgrade to reserve time for; successful queries reached 58s.
             ? Math.min(effectiveRequestTimeoutMs(config.timeoutMs), 65_000)
             : 20_000),
